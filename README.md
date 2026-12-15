@@ -11,7 +11,7 @@ It connects to remote servers through SSH, retrieves certificate and private key
 
 ## Features
 
-- **Hardened SSH & SFTP** — Strict key-only authentication, `known_hosts` verification (`RejectPolicy`), explicit connection/SFTP timeouts, symlink-following `stat()` checks, and streaming `1 MiB` size caps via Paramiko.
+- **Hardened SSH & SFTP** — Strict key-only authentication, `known_hosts` verification (`RejectPolicy`), per-host SSH connection reuse across multiple domains, explicit connection/SFTP timeouts, symlink-following `stat()` checks, and streaming `1 MiB` size caps via Paramiko.
 - **Pure-Python Certificate & Chain Validation** — Powered by `cryptography` (no `openssl` subprocess): verifies PEM integrity, unencrypted private keys, RFC 6125 SAN/wildcard hostname matching, RSA/ECDSA/Ed25519 cert↔key pair matching, leaf non-CA & ordered chain signatures, `serverAuth` EKU, expiry warnings (`--warn-days`), and anti-downgrade protection (`--force`).
 - **Secure Staging & Atomic Deployment** — Private `0700` temporary staging, same-filesystem `0600`/`O_NOFOLLOW` temp writes, atomic `os.replace()` swaps, ownership preservation, and automatic pair-level rollback.
 - **SHA-256 Idempotency & Permission Repair** — Skips disk writes and proxy reloads when certs are unchanged, and repairs drifted permissions (`0644` cert / `0600` key) in place.

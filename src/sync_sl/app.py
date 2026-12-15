@@ -17,11 +17,12 @@ from sync_sl.deployer import (
 )
 from sync_sl.ini_parser import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from sync_sl.models import DomainConfig, SyncResult, SyncStatus
-from sync_sl.ssh_client import RemoteSession, SSHTransferError
+from sync_sl.ssh_client import RemoteFileError, RemoteSession, SSHTransferError
 from sync_sl.ui import (
     build_console,
     configure_logging,
     domain_spinner,
+    log_file_only,
     render_summary_table,
 )
 from sync_sl.validation import (
@@ -177,6 +178,17 @@ def _select_domains(
     return selected, unknown
 
 
+def _group_domains_by_endpoint(
+    domains: list[DomainConfig],
+) -> list[tuple[tuple[str, int, str], list[DomainConfig]]]:
+    """Group domains sharing the same (host, port, user) while preserving config order."""
+    grouped: dict[tuple[str, int, str], list[DomainConfig]] = {}
+    for domain_cfg in domains:
+        endpoint = (domain_cfg.host, domain_cfg.port, domain_cfg.user)
+        grouped.setdefault(endpoint, []).append(domain_cfg)
+    return list(grouped.items())
+
+
 def run_sync(
     args: argparse.Namespace,
     *,
@@ -238,6 +250,7 @@ def run_sync(
                 f"Configuration OK: {args.config} "
                 f"({domain_count} {domain_word}, {template_count} {template_word}{proxy_note})"
             )
+            log_file_only(logger, file_handler, ok_msg)
             if not args.quiet:
                 active_console.print(Text(f"✔ {ok_msg}", style="bold green"))
             return EXIT_OK
@@ -250,166 +263,208 @@ def run_sync(
         deployed_backups: list[tuple[str, DeploymentBackup]] = []
         show_spinner = not args.quiet and not args.verbose
 
-        for domain_cfg in target_domains:
-            domain = domain_cfg.domain
-            cert_name = domain_cfg.template.cert
-            key_name = domain_cfg.template.key
-
+        for (host, port, user), host_domains in _group_domains_by_endpoint(target_domains):
+            logger.debug(
+                "Opening SSH session to %s:%d as %s (%d domain(s))",
+                host,
+                port,
+                user,
+                len(host_domains),
+            )
+            processed_domains: set[str] = set()
             try:
                 with domain_spinner(
                     active_console,
-                    f"Syncing {domain} ({domain_cfg.server})...",
+                    f"Connecting to {host}:{port}...",
                     enabled=show_spinner,
                 ):
-                    logger.debug(
-                        "Connecting to %s (%s:%d as %s)",
-                        domain,
-                        domain_cfg.host,
-                        domain_cfg.port,
-                        domain_cfg.user,
-                    )
-                    with RemoteSession(
-                        hostname=domain_cfg.host,
-                        port=domain_cfg.port,
-                        username=domain_cfg.user,
+                    session = RemoteSession(
+                        hostname=host,
+                        port=port,
+                        username=user,
                         key_filename=str(ssh.key_path),
                         known_hosts=str(ssh.known_hosts_path),
                         connect_timeout=ssh.connect_timeout,
                         sftp_timeout=ssh.sftp_timeout,
-                    ) as session:
-                        logger.debug("Connected to %s; staging files", domain)
+                    )
+                    session.__enter__()
 
-                        with staging_directory() as stage_dir:
-                            staged_cert, staged_key = session.fetch_cert_and_key(
-                                remote_dir=domain_cfg.target_path,
-                                cert_name=cert_name,
-                                key_name=key_name,
-                                stage_dir=stage_dir,
-                            )
+                try:
+                    logger.debug(
+                        "Connected to %s:%d; syncing %d domain(s)",
+                        host,
+                        port,
+                        len(host_domains),
+                    )
+                    for domain_cfg in host_domains:
+                        domain = domain_cfg.domain
+                        cert_name = domain_cfg.template.cert
+                        key_name = domain_cfg.template.key
+                        processed_domains.add(domain)
 
-                            try:
-                                report = validate_cert_and_key(
-                                    cert_path=staged_cert,
-                                    key_path=staged_key,
-                                    domain=domain,
-                                    existing_cert_path=domain_cfg.proxy_path / cert_name,
-                                    warn_days=args.warn_days,
-                                    force=args.force,
-                                )
-                            except CertificateValidationError as error:
-                                logger.error("Validation failed for %s: %s", domain, error)
-                                results.append(
-                                    SyncResult(
-                                        domain=domain,
-                                        server=domain_cfg.server,
-                                        status=SyncStatus.FAILED,
-                                        message=str(error),
+                        with domain_spinner(
+                            active_console,
+                            f"Syncing {domain} ({domain_cfg.server})...",
+                            enabled=show_spinner,
+                        ):
+                            with staging_directory() as stage_dir:
+                                try:
+                                    staged_cert, staged_key = session.fetch_cert_and_key(
+                                        remote_dir=domain_cfg.target_path,
+                                        cert_name=cert_name,
+                                        key_name=key_name,
+                                        stage_dir=stage_dir,
                                     )
-                                )
-                                continue
-
-                            for warning in report.warnings:
-                                logger.warning("%s", warning)
-
-                            logger.debug(
-                                "Validated %s (chain=%d, expires in %d days)",
-                                domain,
-                                report.chain_length,
-                                report.expires_in_days,
-                            )
-
-                            try:
-                                outcome = deploy_pair(
-                                    staged_cert=staged_cert,
-                                    staged_key=staged_key,
-                                    proxy_path=domain_cfg.proxy_path,
-                                    cert_name=cert_name,
-                                    key_name=key_name,
-                                    dry_run=args.dry_run,
-                                )
-                            except OSError as error:
-                                logger.error("Deployment failed for %s: %s", domain, error)
-                                results.append(
-                                    SyncResult(
-                                        domain=domain,
-                                        server=domain_cfg.server,
-                                        status=SyncStatus.FAILED,
-                                        expires_in_days=report.expires_in_days,
-                                        message=str(error),
+                                except RemoteFileError as error:
+                                    logger.error(
+                                        "Transfer failed for %s: %s", domain, error
                                     )
-                                )
-                                continue
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.FAILED,
+                                            message=str(error),
+                                        )
+                                    )
+                                    continue
 
-                            if outcome.changed:
-                                if outcome.backup is not None:
-                                    deployed_backups.append((domain, outcome.backup))
-                                msg = (
-                                    "Would deploy (dry-run)"
-                                    if args.dry_run
-                                    else f"Deployed to {domain_cfg.proxy_path}"
-                                )
-                                logger.info(
-                                    "%s: %s (expires in %dd)",
+                                try:
+                                    report = validate_cert_and_key(
+                                        cert_path=staged_cert,
+                                        key_path=staged_key,
+                                        domain=domain,
+                                        existing_cert_path=domain_cfg.proxy_path / cert_name,
+                                        warn_days=args.warn_days,
+                                        force=args.force,
+                                    )
+                                except CertificateValidationError as error:
+                                    logger.error(
+                                        "Validation failed for %s: %s", domain, error
+                                    )
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.FAILED,
+                                            message=str(error),
+                                        )
+                                    )
+                                    continue
+
+                                for warning in report.warnings:
+                                    logger.warning("%s", warning)
+
+                                logger.debug(
+                                    "Validated %s (chain=%d, expires in %d days)",
                                     domain,
-                                    msg,
+                                    report.chain_length,
                                     report.expires_in_days,
                                 )
-                                results.append(
-                                    SyncResult(
-                                        domain=domain,
-                                        server=domain_cfg.server,
-                                        status=SyncStatus.UPDATED,
-                                        expires_in_days=report.expires_in_days,
-                                        message=msg,
+
+                                try:
+                                    outcome = deploy_pair(
+                                        staged_cert=staged_cert,
+                                        staged_key=staged_key,
+                                        proxy_path=domain_cfg.proxy_path,
+                                        cert_name=cert_name,
+                                        key_name=key_name,
+                                        dry_run=args.dry_run,
                                     )
-                                )
-                            elif outcome.permissions_repaired:
-                                msg = (
-                                    "Would repair permissions (dry-run)"
-                                    if args.dry_run
-                                    else "Unchanged (permissions repaired)"
-                                )
-                                logger.info(
-                                    "%s: %s (expires in %dd)",
-                                    domain,
-                                    msg,
-                                    report.expires_in_days,
-                                )
-                                results.append(
-                                    SyncResult(
-                                        domain=domain,
-                                        server=domain_cfg.server,
-                                        status=SyncStatus.UNCHANGED,
-                                        expires_in_days=report.expires_in_days,
-                                        message=msg,
+                                except OSError as error:
+                                    logger.error(
+                                        "Deployment failed for %s: %s", domain, error
                                     )
-                                )
-                            else:
-                                logger.info(
-                                    "%s: Unchanged — skipped write (expires in %dd)",
-                                    domain,
-                                    report.expires_in_days,
-                                )
-                                results.append(
-                                    SyncResult(
-                                        domain=domain,
-                                        server=domain_cfg.server,
-                                        status=SyncStatus.UNCHANGED,
-                                        expires_in_days=report.expires_in_days,
-                                        message="Unchanged",
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.FAILED,
+                                            expires_in_days=report.expires_in_days,
+                                            message=str(error),
+                                        )
                                     )
-                                )
+                                    continue
+
+                                if outcome.changed:
+                                    if outcome.backup is not None:
+                                        deployed_backups.append((domain, outcome.backup))
+                                    msg = (
+                                        "Would deploy (dry-run)"
+                                        if args.dry_run
+                                        else f"Deployed to {domain_cfg.proxy_path}"
+                                    )
+                                    logger.info(
+                                        "%s: %s (expires in %dd)",
+                                        domain,
+                                        msg,
+                                        report.expires_in_days,
+                                    )
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.UPDATED,
+                                            expires_in_days=report.expires_in_days,
+                                            message=msg,
+                                        )
+                                    )
+                                elif outcome.permissions_repaired:
+                                    msg = (
+                                        "Would repair permissions (dry-run)"
+                                        if args.dry_run
+                                        else "Unchanged (permissions repaired)"
+                                    )
+                                    logger.info(
+                                        "%s: %s (expires in %dd)",
+                                        domain,
+                                        msg,
+                                        report.expires_in_days,
+                                    )
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.UNCHANGED,
+                                            expires_in_days=report.expires_in_days,
+                                            message=msg,
+                                        )
+                                    )
+                                else:
+                                    logger.info(
+                                        "%s: Unchanged — skipped write (expires in %dd)",
+                                        domain,
+                                        report.expires_in_days,
+                                    )
+                                    results.append(
+                                        SyncResult(
+                                            domain=domain,
+                                            server=domain_cfg.server,
+                                            status=SyncStatus.UNCHANGED,
+                                            expires_in_days=report.expires_in_days,
+                                            message="Unchanged",
+                                        )
+                                    )
+                finally:
+                    session.__exit__(None, None, None)
 
             except SSHTransferError as error:
-                logger.error("Transfer failed for %s: %s", domain, error)
-                results.append(
-                    SyncResult(
-                        domain=domain,
-                        server=domain_cfg.server,
-                        status=SyncStatus.FAILED,
-                        message=str(error),
+                for domain_cfg in host_domains:
+                    if domain_cfg.domain in processed_domains and any(
+                        r.domain == domain_cfg.domain for r in results
+                    ):
+                        continue
+                    logger.error(
+                        "Transfer failed for %s: %s", domain_cfg.domain, error
                     )
-                )
+                    results.append(
+                        SyncResult(
+                            domain=domain_cfg.domain,
+                            server=domain_cfg.server,
+                            status=SyncStatus.FAILED,
+                            message=str(error),
+                        )
+                    )
 
         proxy_failed = False
         if app_config.proxy is not None:

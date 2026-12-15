@@ -75,6 +75,28 @@ def configure_logging(
     return logger, file_handler
 
 
+def log_file_only(
+    logger: logging.Logger,
+    file_handler: logging.FileHandler | None,
+    message: str,
+    *,
+    level: int = logging.INFO,
+) -> None:
+    """Write a log entry directly to the file handler without duplicating console output."""
+    if file_handler is None:
+        return
+    record = logger.makeRecord(
+        logger.name,
+        level,
+        __file__,
+        0,
+        message,
+        (),
+        None,
+    )
+    file_handler.handle(record)
+
+
 @contextmanager
 def domain_spinner(
     console: Console,
