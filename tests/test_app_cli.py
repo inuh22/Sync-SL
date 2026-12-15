@@ -11,8 +11,10 @@ from rich.console import Console
 from sync_sl.app import (
     EXIT_CONFIG_ERROR,
     EXIT_DOMAIN_FAILURE,
+    EXIT_INTERRUPTED,
     EXIT_OK,
     build_parser,
+    main,
     run_sync,
 )
 from sync_sl.models import SyncResult, SyncStatus
@@ -34,7 +36,11 @@ def test_cli_help_version_and_mutually_exclusive_verbosity(
     with pytest.raises(SystemExit) as exc_help:
         build_parser().parse_args(["--help"])
     assert exc_help.value.code == 0
-    assert "--no-reload" in capsys.readouterr().out
+    help_out = capsys.readouterr().out
+    assert "--no-reload" in help_out
+    assert "-t, --test-config" in help_out
+    assert "--warn-days" in help_out
+    assert "--log PATH" in help_out
 
     with pytest.raises(SystemExit) as exc_ver:
         build_parser().parse_args(["--version"])
@@ -44,6 +50,10 @@ def test_cli_help_version_and_mutually_exclusive_verbosity(
     with pytest.raises(SystemExit) as exc_conflict:
         build_parser().parse_args(["--verbose", "--quiet"])
     assert exc_conflict.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_neg:
+        build_parser().parse_args(["--warn-days", "-1"])
+    assert exc_neg.value.code == 2
 
 
 def test_missing_config_and_unknown_domain_fail_fast(
@@ -129,8 +139,8 @@ def test_end_to_end_cli_flags_proxy_reload_rollback_and_logging(
     assert "--no-reload" in out
     proxy_mock.assert_not_called()
 
-    # 3. Unchanged run skips proxy commands; --quiet + --log-file stays silent on stdout and logs plain text
-    log_path = tmp_path / "sync.log"
+    # 3. Unchanged run skips proxy commands; --quiet + --log creates nested dirs & stays silent on stdout
+    log_path = tmp_path / "nested" / "logs" / "sync.log"
     with patch("sync_sl.ssh_client.paramiko.SSHClient", side_effect=client_factory), patch(
         "sync_sl.deployer.subprocess.run", proxy_mock
     ):
@@ -139,9 +149,9 @@ def test_end_to_end_cli_flags_proxy_reload_rollback_and_logging(
                 "--config",
                 str(cfg),
                 "--domain",
-                "a.example.com",
+                "A.EXAMPLE.COM",  # case-insensitive domain matching
                 "--quiet",
-                "--log-file",
+                "--log",
                 str(log_path),
             ]
         )
@@ -250,3 +260,77 @@ def test_ssh_transfer_error_and_summary_table_rendering(
     )
     rendered = buf.getvalue()
     assert "1 day" in rendered and "1 skipped" in rendered and "1 failed" in rendered
+
+
+def test_config_test_flag_warn_days_empty_domains_log_error_and_ctrl_c(
+    tmp_path: Path,
+    ssh_files: tuple[Path, Path],
+    cert_factory: Any,
+    mock_sftp_client_factory: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    key_path, known_hosts = ssh_files
+    p1 = tmp_path / "p1"
+    cfg = tmp_path / "config.ini"
+    cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[Proxy]\ntest_cmd = nginx -t\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n"
+        f"[example.com]\nserver = Certbot\nuser = u\nip = 192.0.2.1\n"
+        f"port = 22\ntarget_path = /a\nproxy_path = {p1}\n",
+        encoding="utf-8",
+    )
+
+    # 1. -t validates without any SSH calls
+    ssh_mock = MagicMock()
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", ssh_mock):
+        code_t, out_t = _run_cli(["-t", "--config", str(cfg)])
+    assert code_t == EXIT_OK
+    assert "Configuration OK" in out_t and "1 domain" in out_t and "proxy configured" in out_t
+    ssh_mock.assert_not_called()
+
+    # -t --quiet suppresses OK line
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", ssh_mock):
+        code_tq, out_tq = _run_cli(["-t", "--quiet", "--config", str(cfg)])
+    assert code_tq == EXIT_OK and out_tq.strip() == ""
+
+    # -t with unknown domain exits 2
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", ssh_mock):
+        code_tu, _ = _run_cli(["-t", "--config", str(cfg), "-d", "nope.com"])
+    assert code_tu == EXIT_CONFIG_ERROR
+
+    # 2. --warn-days 30 warns on a 20-day cert (which wouldn't warn under default 14)
+    cert_20, key_20 = cert_factory.make_bundle("example.com", days_after=20)
+    client_factory = mock_sftp_client_factory(
+        {"/a/fullchain.pem": cert_20, "/a/privkey.pem": key_20}
+    )
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", side_effect=client_factory):
+        code_w, out_w = _run_cli(
+            ["--config", str(cfg), "--dry-run", "--warn-days", "30"]
+        )
+    assert code_w == EXIT_OK and "expires soon" in out_w
+
+    # 3. 0-domain config skips empty summary table
+    empty_cfg = tmp_path / "empty.ini"
+    empty_cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n",
+        encoding="utf-8",
+    )
+    code_e, out_e = _run_cli(["--config", str(empty_cfg)])
+    assert code_e == EXIT_OK
+    assert "No domain sections configured" in out_e
+    assert "Sync_SL Summary" not in out_e
+
+    # 4. --log open error (pointing to a directory) writes to stderr with markup=False and exits 2
+    code_log_err, out_log_err = _run_cli(["--config", str(cfg), "--log", str(tmp_path)])
+    assert code_log_err == EXIT_CONFIG_ERROR
+    assert out_log_err == ""
+    err_out = capsys.readouterr().err
+    assert "Cannot open log file" in err_out
+
+    # 5. KeyboardInterrupt caught cleanly in main() returning 130
+    with patch("sync_sl.app.run_sync", side_effect=KeyboardInterrupt):
+        code_int = main(["--config", str(cfg), "--no-color"])
+    assert code_int == EXIT_INTERRUPTED
+    assert "Aborted by user." in capsys.readouterr().err

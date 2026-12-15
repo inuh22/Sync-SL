@@ -153,21 +153,24 @@ sudo sync-sl
 
 ```bash
 sync-sl --help
+sudo sync-sl -t
 sudo sync-sl --config /etc/sync-sl/config.ini
 sudo sync-sl --domain example.com --domain api.example.com
 sudo sync-sl --dry-run --verbose
+sudo sync-sl --warn-days 30
 sudo sync-sl --force
 sudo sync-sl --no-reload
-sudo sync-sl --quiet --log-file /var/log/sync-sl.log
+sudo sync-sl --quiet --log /var/log/sync-sl.log
 sudo sync-sl --no-color
 sync-sl --version
 ```
 
 | Exit Code | Meaning |
 | :--- | :--- |
-| `0` | All targeted domains succeeded (`Updated` or `Unchanged`) |
-| `1` | One or more domains failed during transfer, validation, or deployment |
+| `0` | All targeted domains succeeded (`Updated` or `Unchanged`), or `-t` config test passed |
+| `1` | One or more domains failed during transfer, validation, deployment, or proxy reload |
 | `2` | CLI usage error, unknown `--domain`, or configuration pre-flight error |
+| `130` | Interrupted by user (`Ctrl+C`) |
 
 ## Uninstallation
 

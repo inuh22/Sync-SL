@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from rich.console import Console
+from rich.text import Text
 
 from sync_sl import __version__
 from sync_sl.deployer import (
@@ -23,11 +24,30 @@ from sync_sl.ui import (
     domain_spinner,
     render_summary_table,
 )
-from sync_sl.validation import CertificateValidationError, validate_cert_and_key
+from sync_sl.validation import (
+    DEFAULT_EXPIRY_WARN_DAYS,
+    CertificateValidationError,
+    validate_cert_and_key,
+)
 
 EXIT_OK = 0
 EXIT_DOMAIN_FAILURE = 1
 EXIT_CONFIG_ERROR = 2
+EXIT_INTERRUPTED = 130
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid non-negative integer value: '{value}'"
+        ) from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(
+            f"value must be >= 0 (got {parsed})"
+        )
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,10 +60,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "Examples:\n"
+            "  sudo sync-sl -t\n"
             "  sudo sync-sl\n"
             "  sudo sync-sl --dry-run --verbose\n"
             "  sudo sync-sl --domain example.com --domain api.example.com\n"
-            "  sudo sync-sl --quiet --log-file /var/log/sync-sl.log"
+            "  sudo sync-sl --quiet --log /var/log/sync-sl.log"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -55,12 +76,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to INI configuration file (default: {DEFAULT_CONFIG_PATH}).",
     )
     parser.add_argument(
+        "-t",
+        "--test-config",
+        action="store_true",
+        help="Validate configuration and exit without connecting to remote servers.",
+    )
+    parser.add_argument(
         "-d",
         "--domain",
         action="append",
         dest="domains",
         metavar="NAME",
-        help="Sync only the specified domain (repeatable).",
+        help="Sync only the specified domain (repeatable, case-insensitive).",
     )
     parser.add_argument(
         "--dry-run",
@@ -76,6 +103,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-reload",
         action="store_true",
         help="Skip configured [Proxy] test_cmd and reload_cmd even if certificates changed.",
+    )
+    parser.add_argument(
+        "--warn-days",
+        type=_non_negative_int,
+        default=DEFAULT_EXPIRY_WARN_DAYS,
+        metavar="DAYS",
+        help=(
+            f"Warn when a valid certificate has fewer than DAYS remaining "
+            f"(default: {DEFAULT_EXPIRY_WARN_DAYS})."
+        ),
     )
 
     verbosity = parser.add_mutually_exclusive_group()
@@ -98,7 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable ANSI color output (also honored via NO_COLOR env var).",
     )
     parser.add_argument(
-        "--log-file",
+        "--log",
+        dest="log_file",
         type=Path,
         default=None,
         metavar="PATH",
@@ -116,20 +154,21 @@ def _select_domains(
     configured_domains: list[DomainConfig],
     requested: list[str] | None,
 ) -> tuple[list[DomainConfig], list[str]]:
-    """Filter configured domains by --domain flags, returning (selected, unknown)."""
+    """Filter configured domains by --domain flags (case-insensitive)."""
     if not requested:
         return configured_domains, []
 
-    by_name = {d.domain: d for d in configured_domains}
+    by_name = {d.domain.lower(): d for d in configured_domains}
     seen: set[str] = set()
     selected: list[DomainConfig] = []
     unknown: list[str] = []
 
     for name in requested:
-        if name in seen:
+        key = name.strip().lower()
+        if key in seen:
             continue
-        seen.add(name)
-        match = by_name.get(name)
+        seen.add(key)
+        match = by_name.get(key)
         if match is None:
             unknown.append(name)
         else:
@@ -154,9 +193,11 @@ def run_sync(
             log_file=args.log_file,
         )
     except OSError as exc:
-        active_console.print(
+        err_console = build_console(no_color=args.no_color, stderr=True)
+        err_console.print(
             f"[X] Cannot open log file '{args.log_file}': {exc}",
             style="bold red",
+            markup=False,
         )
         return EXIT_CONFIG_ERROR
 
@@ -186,6 +227,20 @@ def run_sync(
                 available,
             )
             return EXIT_CONFIG_ERROR
+
+        if args.test_config:
+            domain_count = len(target_domains)
+            template_count = len(app_config.templates)
+            domain_word = "domain" if domain_count == 1 else "domains"
+            template_word = "template" if template_count == 1 else "templates"
+            proxy_note = ", proxy configured" if app_config.proxy is not None else ""
+            ok_msg = (
+                f"Configuration OK: {args.config} "
+                f"({domain_count} {domain_word}, {template_count} {template_word}{proxy_note})"
+            )
+            if not args.quiet:
+                active_console.print(Text(f"✔ {ok_msg}", style="bold green"))
+            return EXIT_OK
 
         if args.dry_run:
             logger.info("Running in dry-run mode; no files will be modified.")
@@ -238,6 +293,7 @@ def run_sync(
                                     key_path=staged_key,
                                     domain=domain,
                                     existing_cert_path=domain_cfg.proxy_path / cert_name,
+                                    warn_days=args.warn_days,
                                     force=args.force,
                                 )
                             except CertificateValidationError as error:
@@ -415,8 +471,13 @@ def run_sync(
                             "Proxy reload failed; verified certificates remain deployed on disk."
                         )
 
-        if not args.quiet:
-            render_summary_table(active_console, results, dry_run=args.dry_run)
+        if not args.quiet and results:
+            render_summary_table(
+                active_console,
+                results,
+                dry_run=args.dry_run,
+                warn_days=args.warn_days,
+            )
 
         has_failures = proxy_failed or any(
             r.status is SyncStatus.FAILED for r in results
@@ -429,10 +490,15 @@ def run_sync(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point returning semantic exit code (0=ok, 1=domain failure, 2=config/CLI error)."""
+    """CLI entry point returning semantic exit code (0=ok, 1=domain failure, 2=config/CLI error, 130=Ctrl+C)."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    return run_sync(args)
+    try:
+        return run_sync(args)
+    except KeyboardInterrupt:
+        err_console = build_console(no_color=args.no_color, stderr=True)
+        err_console.print("Aborted by user.", style="bold yellow", markup=False)
+        return EXIT_INTERRUPTED
 
 
 if __name__ == "__main__":
