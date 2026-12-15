@@ -102,6 +102,17 @@ jobs:
       - name: ShellCheck static analysis
         run: shellcheck -S warning install.sh uninstall.sh
 
+      - name: Validate systemd unit file syntax
+        run: |
+          python3 -c "
+          import configparser, pathlib
+          for unit in ('systemd/sync-sl.service', 'systemd/sync-sl.timer'):
+              cfg = configparser.ConfigParser()
+              cfg.read_string(pathlib.Path(unit).read_text(encoding='utf-8'))
+              assert 'Unit' in cfg, f'Missing [Unit] in {unit}'
+          print('Systemd unit syntax checks passed')
+          "
+
   dependency-audit:
     name: Dependency Vulnerability Audit (pip-audit)
     runs-on: ubuntu-latest
@@ -213,6 +224,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-venv
 
+      - name: Test unprivileged --help on installer and uninstaller
+        run: |
+          ./install.sh --help
+          ./uninstall.sh --help
+
       - name: Test fresh sudo ./install.sh
         run: |
           sudo ./install.sh
@@ -222,8 +238,13 @@ jobs:
           sync-sl --version
           sync-sl --help
 
-          # Config must be installed with strict 600 permissions
-          test -f /etc/sync-sl/config.ini
+          # Config directory must be 750 and config file 600 (requires sudo to inspect)
+          sudo test -f /etc/sync-sl/config.ini
+          dir_perms="$(sudo stat -c '%a' /etc/sync-sl)"
+          if [ "$dir_perms" != "750" ]; then
+            echo "::error::Expected /etc/sync-sl mode 750, got $dir_perms"
+            exit 1
+          fi
           perms="$(sudo stat -c '%a' /etc/sync-sl/config.ini)"
           if [ "$perms" != "600" ]; then
             echo "::error::Expected /etc/sync-sl/config.ini mode 600, got $perms"
@@ -237,14 +258,23 @@ jobs:
           sudo grep -q "# ci-preserve-sentinel" /etc/sync-sl/config.ini
           sync-sl --version
 
-      - name: Test sudo ./uninstall.sh removes app & symlink while preserving config
+      - name: Test self-healing recovery of broken .venv
         run: |
-          echo "y" | sudo ./uninstall.sh
+          sudo rm -rf /opt/sync-sl/.venv/lib/python*/site-packages/pip*
+          sudo ./install.sh
+          sync-sl --version
+
+      - name: Test sudo ./uninstall.sh --yes preserves config, then --purge removes it
+        run: |
+          sudo ./uninstall.sh --yes
           test ! -d /opt/sync-sl
           test ! -L /usr/local/bin/sync-sl
           test ! -e /usr/local/bin/sync-sl
-          test -f /etc/sync-sl/config.ini
+          sudo test -f /etc/sync-sl/config.ini
           sudo grep -q "# ci-preserve-sentinel" /etc/sync-sl/config.ini
+
+          sudo ./uninstall.sh --yes --purge
+          sudo test ! -d /etc/sync-sl
 
   ssh-integration-e2e:
     name: Real OpenSSH/SFTP, X.509 & Proxy Rollback E2E

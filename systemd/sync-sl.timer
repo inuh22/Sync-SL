@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Sync_SL SSL/TLS certificate synchronization twice daily
+
+[Timer]
+OnCalendar=*-*-* 03,15:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=sync-sl.service
+
+[Install]
+WantedBy=timers.target
