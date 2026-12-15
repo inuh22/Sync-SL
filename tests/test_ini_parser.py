@@ -252,3 +252,27 @@ def test_identical_template_cert_key_and_destination_collisions(
     )
     cfg_ok = load_config(shared_dir_ok)
     assert len(cfg_ok.domains) == 2
+
+
+def test_non_finite_timeouts_and_case_duplicate_domains_rejected(
+    tmp_path: Path,
+    ssh_files: tuple[Path, Path],
+) -> None:
+    key_path, known_hosts = ssh_files
+    bad_cfg = tmp_path / "edge.ini"
+    bad_cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\ntimeout = nan\n"
+        "[Proxy]\ntest_cmd = nginx -t\ntimeout = inf\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n"
+        "[example.com]\nserver = Certbot\nuser = u\nip = 192.0.2.1\nport = 22\n"
+        "target_path = /remote/a\nproxy_path = /etc/nginx/ssl/a\n"
+        "[Example.com]\nserver = Certbot\nuser = u\nip = 192.0.2.2\nport = 22\n"
+        "target_path = /remote/b\nproxy_path = /etc/nginx/ssl/b\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(bad_cfg)
+    joined = "\n".join(exc_info.value.errors)
+    assert "[SSH] invalid 'timeout' value 'nan'" in joined
+    assert "[Proxy] invalid 'timeout' value 'inf'" in joined
+    assert "[Example.com] duplicate domain section" in joined

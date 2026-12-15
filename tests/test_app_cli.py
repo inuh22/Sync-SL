@@ -128,6 +128,19 @@ def test_end_to_end_cli_flags_proxy_reload_rollback_and_logging(
     assert code == EXIT_OK
     assert not p1.exists() and not p2.exists()
     assert "Would update" in out and "\x1b[" not in out
+    assert "would run configured [Proxy]" in out
+    proxy_mock.assert_not_called()
+
+    # 1b. --dry-run + --no-reload notes reload is skipped
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", side_effect=client_factory), patch(
+        "sync_sl.deployer.subprocess.run", proxy_mock
+    ):
+        code_dnr, out_dnr = _run_cli(
+            ["--config", str(cfg), "--domain", "a.example.com", "--dry-run", "--no-reload", "--no-color"]
+        )
+    assert code_dnr == EXIT_OK
+    assert "would run configured [Proxy]" not in out_dnr
+    assert "skipping [Proxy]" in out_dnr
     proxy_mock.assert_not_called()
 
     # 2. --no-reload deploys files but skips proxy test/reload

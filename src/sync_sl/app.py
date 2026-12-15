@@ -415,7 +415,10 @@ def run_sync(
         if app_config.proxy is not None:
             if args.dry_run:
                 if any(r.status is SyncStatus.UPDATED for r in results):
-                    logger.info("Dry-run: would run configured [Proxy] test/reload.")
+                    if args.no_reload:
+                        logger.info("Dry-run: skipping [Proxy] test/reload (--no-reload).")
+                    else:
+                        logger.info("Dry-run: would run configured [Proxy] test/reload.")
             elif not deployed_backups:
                 logger.debug("No certificates changed; skipping [Proxy] test/reload.")
             elif args.no_reload:
