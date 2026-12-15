@@ -53,7 +53,7 @@ It connects to remote Linux servers where SSL/TLS certificates are stored, retri
 ## Requirements
 
 - Linux-based host
-- Python 3
+- Python 3.10+
 - SSH access to remote servers
 - SSH key authentication
 - SFTP support on remote servers
@@ -73,7 +73,7 @@ Run the installer:
 sudo ./install.sh
 ```
 
-The installer sets up the application, creates its Python virtual environment, installs dependencies, and installs the configuration directory.
+The installer sets up `/opt/sync-sl/.venv`, installs the `sync-sl` package via `pyproject.toml`, links `/usr/local/bin/sync-sl`, and installs the starter configuration from `config.ini.example` if `/etc/sync-sl/config.ini` does not already exist.
 
 ## Configuration
 
@@ -83,7 +83,7 @@ The configuration file is located at:
 /etc/sync-sl/config.ini
 ```
 
-Configure your SSH settings, server types, certificate filenames, remote paths, and local deployment paths.
+See `config.ini.example` in the repository for a sanitized template. Configure your SSH settings, server types (`cert` and `key` filenames), remote paths, and local deployment paths.
 
 Example structure:
 
@@ -93,12 +93,12 @@ location = /root/.ssh/id_ed25519
 known_host = /root/.ssh/known_hosts
 
 [Forge]
-crt = server.crt
-fullchain = server.key
+cert = server.crt
+key = server.key
 
 [Certbot]
-crt = privkey.pem
-fullchain = fullchain.pem
+cert = fullchain.pem
+key = privkey.pem
 
 [example.com]
 server = Certbot
