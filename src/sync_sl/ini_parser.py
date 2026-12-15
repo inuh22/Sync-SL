@@ -21,7 +21,7 @@ from sync_sl.models import (
 
 DEFAULT_CONFIG_PATH = "/etc/sync-sl/config.ini"
 
-RESERVED_SECTIONS = frozenset({"SSH", "Proxy"})
+RESERVED_SECTIONS_LOWER = frozenset({"ssh", "proxy"})
 TEMPLATE_INDICATOR_KEYS = frozenset({"cert", "key", "crt", "fullchain"})
 DOMAIN_INDICATOR_KEYS = frozenset({"server", "ip", "target_path", "proxy_path"})
 LEGACY_TEMPLATE_KEYS = ("crt", "fullchain")
@@ -139,6 +139,28 @@ def _check_readable_file(
     return st
 
 
+def _find_reserved_section(
+    config: configparser.ConfigParser,
+    canonical_name: str,
+    errors: list[str],
+) -> tuple[str | None, bool]:
+    """Locate a reserved section case-insensitively, flagging duplicate case variants.
+
+    Returns (matched_section_name, had_duplicate_error).
+    """
+    target = canonical_name.lower()
+    matches = [name for name in config.sections() if name.lower() == target]
+    if len(matches) > 1:
+        names_fmt = ", ".join(f"[{m}]" for m in matches)
+        errors.append(
+            f"Duplicate [{canonical_name}] sections found ({names_fmt}); keep only one."
+        )
+        return None, True
+    if not matches:
+        return None, False
+    return matches[0], False
+
+
 def _parse_ssh_section(
     config: configparser.ConfigParser,
     errors: list[str],
@@ -146,11 +168,14 @@ def _parse_ssh_section(
     *,
     check_ssh_files: bool,
 ) -> SSHConfig | None:
-    if "SSH" not in config:
+    section_name, duplicate_error = _find_reserved_section(config, "SSH", errors)
+    if duplicate_error:
+        return None
+    if section_name is None:
         errors.append("Missing required [SSH] section.")
         return None
 
-    ssh = config["SSH"]
+    ssh = config[section_name]
     raw_key = ssh.get("location", "").strip()
     raw_known_hosts = ssh.get("known_host", "").strip()
     raw_timeout = ssh.get("timeout", "").strip()
@@ -211,9 +236,10 @@ def _parse_proxy_section(
     config: configparser.ConfigParser,
     errors: list[str],
 ) -> ProxyConfig | None:
-    if "Proxy" not in config:
+    section_name, duplicate_error = _find_reserved_section(config, "Proxy", errors)
+    if duplicate_error or section_name is None:
         return None
-    section = config["Proxy"]
+    section = config[section_name]
     test_cmd = section.get("test_cmd", "").strip() or None
     reload_cmd = section.get("reload_cmd", "").strip() or None
     raw_timeout = section.get("timeout", "").strip()
@@ -306,7 +332,7 @@ def load_config(
     domain_sections: list[str] = []
 
     for section_name in config.sections():
-        if section_name in RESERVED_SECTIONS:
+        if section_name.lower() in RESERVED_SECTIONS_LOWER:
             continue
         section = config[section_name]
         if _is_template_section(section):
@@ -338,6 +364,12 @@ def load_config(
             elif not _is_valid_template_filename(raw_key):
                 errors.append(
                     f"[{section_name}] invalid 'key' filename '{raw_key}' (must be a single filename without path separators)."
+                )
+                template_ok = False
+
+            if template_ok and raw_cert == raw_key:
+                errors.append(
+                    f"[{section_name}] 'cert' and 'key' cannot use the same filename '{raw_cert}'."
                 )
                 template_ok = False
 
@@ -432,6 +464,21 @@ def load_config(
                     proxy_path=Path(proxy_path_str),
                 )
             )
+
+    seen_destinations: dict[Path, str] = {}
+    for domain_cfg in domains:
+        for dest_file in (
+            domain_cfg.proxy_path / domain_cfg.template.cert,
+            domain_cfg.proxy_path / domain_cfg.template.key,
+        ):
+            existing_owner = seen_destinations.get(dest_file)
+            if existing_owner is not None:
+                errors.append(
+                    f"[{domain_cfg.domain}] destination path collision on '{dest_file}' "
+                    f"(already used by [{existing_owner}])."
+                )
+            else:
+                seen_destinations[dest_file] = domain_cfg.domain
 
     if not domain_sections:
         warnings.append("No domain sections configured.")

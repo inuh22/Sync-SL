@@ -108,8 +108,13 @@ check_python_and_venv() {
 
 venv_is_healthy() {
     local venv_python="$VENV_DIR/bin/python"
+    local venv_mm=""
+    local target_mm=""
     [[ -x "$venv_python" ]] || return 1
     "$venv_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 || return 1
+    venv_mm="$("$venv_python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null)" || return 1
+    target_mm="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null)" || return 1
+    [[ "$venv_mm" == "$target_mm" ]] || return 1
     "$venv_python" -m pip --version >/dev/null 2>&1 || return 1
     return 0
 }
