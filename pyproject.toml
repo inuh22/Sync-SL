@@ -56,3 +56,18 @@ no_implicit_optional = true
 [tool.bandit]
 targets = ["src/sync_sl"]
 skips = ["B404"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["sync_sl"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    'if __name__ == "__main__":',
+]
