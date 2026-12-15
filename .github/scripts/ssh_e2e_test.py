@@ -94,10 +94,12 @@ def make_cert_pair(domain: str, days_after: int) -> tuple[bytes, bytes]:
 
 
 def run_sync_sl(sync_bin: str, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "COLUMNS": "140"}
     return subprocess.run(
         [sync_bin, *args],
         capture_output=True,
         text=True,
+        env=env,
         check=False,
     )
 
@@ -303,8 +305,7 @@ def main() -> int:
             assert r7.returncode == 1, f"expected proxy-test-fail exit 1, got {r7.returncode}"
             assert (proxy_dir / "fullchain.pem").read_bytes() == cert_60, "cert was not rolled back!"
             assert (proxy_dir / "privkey.pem").read_bytes() == key_60, "key was not rolled back!"
-            normalized_r7 = " ".join(r7.stdout.split())
-            assert "Rolled back" in normalized_r7 and "proxy test failed" in normalized_r7, (
+            assert "Rolled back: proxy test failed" in r7.stdout, (
                 f"Expected rollback note in stdout, got:\n{r7.stdout}"
             )
             assert lines_in(test_count) == 3 and lines_in(reload_count) == 2
