@@ -1,46 +1,48 @@
 
 # Sync_SL
 
+[![CI](https://github.com/inuh22/Sync-SL/actions/workflows/ci.yml/badge.svg)](https://github.com/inuh22/Sync-SL/actions/workflows/ci.yml)
+
 **Centralized SSL/TLS certificate synchronization using Python, SSH, and SFTP.**
 
-Sync_SL is a lightweight Python CLI tool designed to simplify SSL/TLS certificate deployment across multiple Linux servers.
+Sync_SL is a lightweight Python CLI tool designed to simplify and harden SSL/TLS certificate deployment across multiple Linux servers.
 
-It connects to remote servers through SSH, retrieves certificate files using SFTP, and deploys them to a configured reverse proxy directory. The goal is to centralize certificate management and reduce the need for manual certificate transfers between servers.
+It connects to remote servers through SSH, retrieves certificate and private key files over SFTP, validates them in pure Python using `cryptography`, deploys changes atomically with strict file permissions, and safely tests and reloads your reverse proxy with automatic rollback on failure.
 
 ## Features
 
-- **SSH Connectivity** — Connect to remote Linux servers using Paramiko.
-- **SFTP File Transfer** — Retrieve SSL/TLS certificate files securely over SSH.
-- **Multiple Server Support** — Configure multiple remote servers and domains.
-- **INI Configuration** — Manage server connections and certificate paths through a centralized configuration file.
-- **Certificate Deployment** — Copy retrieved certificates to configured local directories.
-- **File Permissions** — Apply appropriate permissions to certificate and private key files.
-- **Error Handling** — Report individual server or domain failures without necessarily stopping the entire synchronization process.
+- **Hardened SSH & SFTP** — Strict key-only authentication, `known_hosts` verification (`RejectPolicy`), explicit connection/SFTP timeouts, symlink-following `stat()` checks, and streaming `1 MiB` size caps via Paramiko.
+- **Pure-Python Certificate & Chain Validation** — Powered by `cryptography` (no `openssl` subprocess): verifies PEM integrity, unencrypted private keys, RFC 6125 SAN/wildcard hostname matching, RSA/ECDSA/Ed25519 cert↔key pair matching, leaf non-CA & ordered chain signatures, `serverAuth` EKU, expiry warnings (`--warn-days`), and anti-downgrade protection (`--force`).
+- **Secure Staging & Atomic Deployment** — Private `0700` temporary staging, same-filesystem `0600`/`O_NOFOLLOW` temp writes, atomic `os.replace()` swaps, ownership preservation, and automatic pair-level rollback.
+- **SHA-256 Idempotency & Permission Repair** — Skips disk writes and proxy reloads when certs are unchanged, and repairs drifted permissions (`0644` cert / `0600` key) in place.
+- **Reverse Proxy Test, Reload & Rollback** — Optional `[Proxy]` `test_cmd` / `reload_cmd` (`shell=False` via `shlex.split`) running once per batch when certs change, automatically rolling back all modified domains if `test_cmd` fails.
+- **Operator-Friendly `rich` CLI** — Color-coded status badges, live TTY spinners, end-of-run summary table, `-t` config validation, `--dry-run`, `--domain`, `--quiet`, `--log`, semantic exit codes (`0`/`1`/`2`/`130`), and optional `systemd` scheduling.
 
 ## How It Works
 
 Sync_SL runs on a central server, such as an AWS EC2 instance hosting a reverse proxy.
 
-It connects to remote Linux servers where SSL/TLS certificates are stored, retrieves the required files, and deploys them to the reverse proxy's certificate directory.
+It validates its configuration upfront, connects to remote Linux servers where SSL/TLS certificates are stored, stages and cryptographically validates each cert/key pair, deploys changed files atomically, and tests/reloads the reverse proxy.
 
 ```text
              Remote Linux Servers
           ┌────────────────────────┐
-          │  Server A              │
+          │  Server A / B / ...    │
           │  SSL Certificates      │
           └───────────┬────────────┘
                       │
-                      │ SSH / SFTP
+                      │ SSH / SFTP (strict key auth + 1 MiB cap)
                       ▼
-┌─────────────────────────────────────────┐
-│              Sync_SL                    │
-│                                         │
-│  1. Read configuration                  │
-│  2. Connect to remote servers           │
-│  3. Retrieve certificate files         │
-│  4. Deploy files to proxy directory     │
-│  5. Report synchronization results     │
-└─────────────────────┬───────────────────┘
+┌─────────────────────────────────────────────┐
+│                  Sync_SL                    │
+│                                             │
+│  1. Pre-flight validate config.ini          │
+│  2. Fetch cert & key into 0700 stage dir    │
+│  3. Validate chain, host, key, EKU, expiry  │
+│  4. Diff SHA-256 & atomically swap pairs    │
+│  5. Test/reload proxy (rollback on failure) │
+│  6. Render Rich summary table & exit code   │
+└─────────────────────┬───────────────────────┘
                       │
                       ▼
              ┌──────────────────┐
@@ -228,16 +230,15 @@ bandit -r src/sync_sl -c pyproject.toml
 
 ## Technologies
 
-- **Python** — Application logic
-- **Paramiko** — SSH and SFTP connectivity
-- **ConfigParser** — INI configuration management
-- **Linux** — Deployment environment
+- **Python 3.10+** — Application logic and `pyproject.toml` packaging
+- **Paramiko** — Hardened SSH and SFTP connectivity
+- **cryptography** — Pure-Python X.509 certificate, chain, EKU, and private key validation
+- **Rich** — Color-coded CLI UX, spinners, structured logging, and summary tables
+- **Linux / `systemd`** — Deployment environment and scheduled synchronization
 
-## Disclaimer
+## Operational Note
 
-Sync_SL is a personal development project and is still under active development.
-
-It is not yet intended for unattended production use. Review the configuration, SSH permissions, certificate deployment behavior, and failure handling before using it in a production environment.
+Before enabling unattended scheduled runs (`sudo ./install.sh --with-systemd`), verify your SSH key permissions (`0600`), validate your configuration with `sudo sync-sl -t`, and preview a full sync with `sudo sync-sl --dry-run --verbose`.
 
 ## License
 
