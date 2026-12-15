@@ -1,5 +1,6 @@
 """Unit tests for sync_sl.validation."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -325,3 +326,40 @@ def test_anti_downgrade_force_and_corrupt_on_disk_recovery(
         now=cert_factory.now,
     )
     assert any("could not be parsed" in w for w in rep_corrupt.warnings)
+
+
+def test_anti_downgrade_handles_permission_denied_existing_dir(
+    tmp_path: Path,
+    cert_factory: Any,
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("Root bypasses directory 0000 permission checks")
+
+    ca_cert, ca_key = cert_factory.make_ca()
+    leaf, key = cert_factory.make_leaf(
+        san_names=("perm.example.com",),
+        issuer_cert=ca_cert,
+        issuer_key=ca_key,
+        days_after=60,
+    )
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    cert_path.write_bytes(cert_factory.to_pem_certs(leaf, ca_cert))
+    key_path.write_bytes(cert_factory.to_pem_key(key))
+
+    locked_proxy = tmp_path / "locked_proxy"
+    locked_proxy.mkdir()
+    (locked_proxy / "fullchain.pem").write_bytes(cert_factory.to_pem_certs(leaf, ca_cert))
+    os.chmod(locked_proxy, 0o000)
+
+    try:
+        report = validate_cert_and_key(
+            cert_path,
+            key_path,
+            "perm.example.com",
+            existing_cert_path=locked_proxy / "fullchain.pem",
+            now=cert_factory.now,
+        )
+        assert any("permission denied" in w.lower() for w in report.warnings)
+    finally:
+        os.chmod(locked_proxy, 0o700)

@@ -1,5 +1,6 @@
 """Pure-Python X.509 certificate, chain, and private key validation via cryptography."""
 
+import stat
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -209,7 +210,27 @@ def _check_anti_downgrade(
     force: bool,
     warnings: list[str],
 ) -> None:
-    if existing_cert_path is None or not existing_cert_path.is_file():
+    if existing_cert_path is None:
+        return
+
+    try:
+        existing_stat = existing_cert_path.stat()
+    except FileNotFoundError:
+        return
+    except PermissionError:
+        warnings.append(
+            f"Cannot access existing deployed certificate '{existing_cert_path}' "
+            "for anti-downgrade check (permission denied); skipping downgrade check."
+        )
+        return
+    except OSError as exc:
+        warnings.append(
+            f"Cannot inspect existing deployed certificate '{existing_cert_path}' ({exc}); "
+            "skipping downgrade check."
+        )
+        return
+
+    if not stat.S_ISREG(existing_stat.st_mode):
         return
 
     try:

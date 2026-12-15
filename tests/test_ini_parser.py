@@ -172,3 +172,83 @@ def test_missing_config_file_and_empty_domains_warning(
     cfg = load_config(empty_domains_cfg)
     assert cfg.domains == []
     assert any("No domain sections" in w for w in cfg.warnings)
+
+
+def test_case_insensitive_reserved_sections_and_duplicate_rejection(
+    tmp_path: Path,
+    ssh_files: tuple[Path, Path],
+) -> None:
+    key_path, known_hosts = ssh_files
+    lower_cfg = tmp_path / "lower.ini"
+    lower_cfg.write_text(
+        f"[ssh]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[proxy]\ntest_cmd = nginx -t\nreload_cmd = systemctl reload nginx\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n"
+        "[example.com]\nserver = Certbot\nuser = deploy\nip = 192.0.2.1\n"
+        "port = 22\ntarget_path = /etc/letsencrypt/live/example.com\n"
+        "proxy_path = /etc/nginx/ssl/example.com\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(lower_cfg)
+    assert cfg.ssh.key_path == key_path
+    assert cfg.proxy is not None and cfg.proxy.test_cmd == "nginx -t"
+    assert len(cfg.domains) == 1
+
+    dup_cfg = tmp_path / "dup.ini"
+    dup_cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        f"[ssh]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(dup_cfg)
+    assert any("Duplicate [SSH] sections" in err for err in exc_info.value.errors)
+
+
+def test_identical_template_cert_key_and_destination_collisions(
+    tmp_path: Path,
+    ssh_files: tuple[Path, Path],
+) -> None:
+    key_path, known_hosts = ssh_files
+
+    # Identical cert and key filename in template rejected
+    same_name_cfg = tmp_path / "same.ini"
+    same_name_cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[BadTpl]\ncert = fullchain.pem\nkey = fullchain.pem\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as exc_same:
+        load_config(same_name_cfg)
+    assert any("cannot use the same filename" in err for err in exc_same.value.errors)
+
+    # Two domains colliding on exact same output file rejected
+    collision_cfg = tmp_path / "collision.ini"
+    collision_cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n"
+        "[a.example.com]\nserver = Certbot\nuser = u\nip = 192.0.2.1\nport = 22\n"
+        "target_path = /remote/a\nproxy_path = /etc/nginx/ssl/shared\n"
+        "[b.example.com]\nserver = Certbot\nuser = u\nip = 192.0.2.2\nport = 22\n"
+        "target_path = /remote/b\nproxy_path = /etc/nginx/ssl/shared\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as exc_col:
+        load_config(collision_cfg)
+    assert any("destination path collision" in err for err in exc_col.value.errors)
+
+    # Two domains sharing proxy_path directory with DISTINCT template filenames succeed
+    shared_dir_ok = tmp_path / "shared_ok.ini"
+    shared_dir_ok.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[SiteA]\ncert = a.crt\nkey = a.key\n"
+        "[SiteB]\ncert = b.crt\nkey = b.key\n"
+        "[a.example.com]\nserver = SiteA\nuser = u\nip = 192.0.2.1\nport = 22\n"
+        "target_path = /remote/a\nproxy_path = /etc/nginx/ssl/shared\n"
+        "[b.example.com]\nserver = SiteB\nuser = u\nip = 192.0.2.2\nport = 22\n"
+        "target_path = /remote/b\nproxy_path = /etc/nginx/ssl/shared\n",
+        encoding="utf-8",
+    )
+    cfg_ok = load_config(shared_dir_ok)
+    assert len(cfg_ok.domains) == 2
