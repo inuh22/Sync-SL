@@ -40,6 +40,8 @@ jobs:
           python -c "
           import ast, pathlib
           files = sorted(pathlib.Path('src/sync_sl').glob('*.py'))
+          if pathlib.Path('tests').is_dir():
+              files += sorted(pathlib.Path('tests').glob('*.py'))
           assert files, 'No source files found'
           for path in files:
               ast.parse(path.read_text(encoding='utf-8'), filename=str(path), feature_version=(3, 10))
@@ -190,10 +192,10 @@ jobs:
             exit 1
           fi
 
-      - name: Run unit tests (pytest) and core module verification
+      - name: Run unit tests (pytest) and enforce coverage gate
         run: |
           if [ -d tests ]; then
-            /tmp/ci-wheel-venv/bin/pytest --cov=sync_sl --cov-report=term-missing
+            /tmp/ci-wheel-venv/bin/pytest --cov=sync_sl --cov-report=term-missing --cov-fail-under=85
           else
             /tmp/ci-wheel-venv/bin/python -c '
           import sys

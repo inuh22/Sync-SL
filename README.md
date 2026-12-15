@@ -191,18 +191,37 @@ The uninstall process removes `/opt/sync-sl`, `/usr/local/bin/sync-sl`, and any 
 
 ## Roadmap
 
-- [x] INI configuration parsing
-- [x] SSH connectivity
-- [x] Remote certificate file retrieval
-- [x] Basic certificate deployment
-- [x] File permission handling
-- [ ] Certificate and private key validation
-- [ ] Certificate expiration checks
-- [ ] File integrity verification
-- [ ] Atomic certificate deployment
-- [ ] Reverse proxy configuration testing
-- [ ] Automatic Nginx/HAProxy reload
-- [ ] Logging and detailed execution reports
+- [x] Modular `src/sync_sl/` package layout with `pyproject.toml`
+- [x] INI configuration parsing & upfront pre-flight validation
+- [x] Hardened SSH/SFTP connectivity with timeouts & streaming size caps
+- [x] Secure `0700` staging & atomic certificate deployment with rollback
+- [x] File permission handling (`0644` cert / `0600` key) & drift repair
+- [x] Pure-Python certificate, chain, EKU & private key validation (`cryptography`)
+- [x] Certificate expiration checks, warnings & anti-downgrade protection
+- [x] SHA-256 idempotent change detection
+- [x] Reverse proxy configuration testing, graceful reload & automatic rollback
+- [x] `rich` CLI UX, structured logging, summary table & semantic exit codes
+- [x] Hardened installer, uninstaller & `systemd` scheduled sync
+- [x] Comprehensive `pytest` unit/integration suite & GitHub Actions CI
+
+## Development & Testing
+
+Install in editable mode with development and test tools:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Run tests, coverage, linting, type checking, and security scans:
+
+```bash
+pytest --cov=sync_sl --cov-report=term-missing --cov-fail-under=85
+ruff check src tests
+mypy src/sync_sl
+bandit -r src/sync_sl -c pyproject.toml
+```
 
 ## Technologies
 
