@@ -2,6 +2,7 @@
 
 import configparser
 import ipaddress
+import math
 import os
 import re
 import shlex
@@ -193,13 +194,13 @@ def _parse_ssh_section(
     if raw_timeout:
         try:
             parsed_timeout = float(raw_timeout)
-            if parsed_timeout <= 0:
-                raise ValueError("must be > 0")
+            if not math.isfinite(parsed_timeout) or parsed_timeout <= 0:
+                raise ValueError("must be finite and > 0")
             connect_timeout = parsed_timeout
             sftp_timeout = parsed_timeout
         except ValueError:
             errors.append(
-                f"[SSH] invalid 'timeout' value '{raw_timeout}' (must be a positive number)."
+                f"[SSH] invalid 'timeout' value '{raw_timeout}' (must be a finite positive number)."
             )
             section_ok = False
 
@@ -262,12 +263,12 @@ def _parse_proxy_section(
     if raw_timeout:
         try:
             parsed_timeout = float(raw_timeout)
-            if parsed_timeout <= 0:
-                raise ValueError("must be > 0")
+            if not math.isfinite(parsed_timeout) or parsed_timeout <= 0:
+                raise ValueError("must be finite and > 0")
             timeout = parsed_timeout
         except ValueError:
             errors.append(
-                f"[Proxy] invalid 'timeout' value '{raw_timeout}' (must be a positive number)."
+                f"[Proxy] invalid 'timeout' value '{raw_timeout}' (must be a finite positive number)."
             )
             proxy_ok = False
 
@@ -383,9 +384,19 @@ def load_config(
             domain_sections.append(section_name)
 
     domains: list[DomainConfig] = []
+    seen_domains_lower: dict[str, str] = {}
     for domain_name in domain_sections:
         section = config[domain_name]
         domain_ok = True
+
+        domain_key = domain_name.strip().lower()
+        if domain_key in seen_domains_lower:
+            errors.append(
+                f"[{domain_name}] duplicate domain section (conflicts with [{seen_domains_lower[domain_key]}])."
+            )
+            domain_ok = False
+        else:
+            seen_domains_lower[domain_key] = domain_name
 
         if not _is_valid_domain(domain_name):
             errors.append(
