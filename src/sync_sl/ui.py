@@ -64,6 +64,7 @@ def configure_logging(
 
     file_handler: logging.FileHandler | None = None
     if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(log_file, encoding="utf-8")
         file_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
         file_handler.setFormatter(
@@ -101,11 +102,15 @@ def _format_status(status: SyncStatus, *, dry_run: bool) -> Text:
     return Text("✖ Failed", style="bold red")
 
 
-def _format_expiry(days: int | None) -> Text:
+def _format_expiry(
+    days: int | None,
+    *,
+    warn_days: int = DEFAULT_EXPIRY_WARN_DAYS,
+) -> Text:
     if days is None:
         return Text("—", style="dim")
     label = f"{days} day" if days == 1 else f"{days} days"
-    if days < DEFAULT_EXPIRY_WARN_DAYS:
+    if days < warn_days:
         return Text(label, style="bold yellow")
     return Text(label)
 
@@ -115,6 +120,7 @@ def render_summary_table(
     results: list[SyncResult],
     *,
     dry_run: bool = False,
+    warn_days: int = DEFAULT_EXPIRY_WARN_DAYS,
 ) -> None:
     """Render an end-of-run summary table and totals line."""
     title = "Sync_SL Summary (Dry Run)" if dry_run else "Sync_SL Summary"
@@ -130,7 +136,7 @@ def render_summary_table(
             result.domain,
             result.server,
             _format_status(result.status, dry_run=dry_run),
-            _format_expiry(result.expires_in_days),
+            _format_expiry(result.expires_in_days, warn_days=warn_days),
             result.message,
         )
 

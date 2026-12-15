@@ -311,26 +311,28 @@ def main() -> int:
             assert lines_in(test_count) == 3 and lines_in(reload_count) == 2
             print("[E2E PASS 7/8] Failed proxy test_cmd rolled back files and aborted reload")
 
-            # Scenario 8: Unknown --domain (exit 2) + --quiet --log-file (exit 0, clean log)
+            # Scenario 8: -t (--test-config), unknown --domain (exit 2), and --quiet --log
+            r8t = run_sync_sl(sync_bin, "-t", "--config", str(cfg_file), "--no-color")
+            assert r8t.returncode == 0 and "Configuration OK" in r8t.stdout
             r8a = run_sync_sl(sync_bin, "--config", str(cfg_file), "--domain", "nope.example.com")
             assert r8a.returncode == 2
             fail_flag.unlink()
             (archive_dir / "fullchain1.pem").write_bytes(cert_60)
             (archive_dir / "privkey1.pem").write_bytes(key_60)
-            log_file = root / "sync.log"
+            log_file = root / "nested_logs" / "sync.log"
             r8b = run_sync_sl(
                 sync_bin,
                 "--config",
                 str(cfg_file),
                 "--quiet",
-                "--log-file",
+                "--log",
                 str(log_file),
             )
             assert r8b.returncode == 0
             assert r8b.stdout.strip() == ""
             log_text = log_file.read_text(encoding="utf-8")
             assert "[INFO]" in log_text and domain in log_text and "\x1b[" not in log_text
-            print("[E2E PASS 8/8] Unknown --domain (exit 2) and --quiet --log-file verified")
+            print("[E2E PASS 8/8] -t, unknown --domain (exit 2), and --quiet --log verified")
         finally:
             sshd_proc.terminate()
             try:
