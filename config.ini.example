@@ -1,6 +1,8 @@
 [SSH]
 location = /root/.ssh/id_ed25519
 known_host = /root/.ssh/known_hosts
+# Optional timeout in seconds (defaults: 10s connect/auth, 15s SFTP)
+# timeout = 10
 
 # Laravel Forge Server
 [Forge]
