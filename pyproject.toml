@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sync-sl"
+version = "0.2.0"
+description = "Centralized SSL/TLS certificate synchronization using Python, SSH, and SFTP."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "paramiko>=3.4",
+    "cryptography>=42.0",
+]
+
+[project.scripts]
+sync-sl = "sync_sl.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

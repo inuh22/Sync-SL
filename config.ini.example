@@ -1,0 +1,29 @@
+[SSH]
+location = /root/.ssh/id_ed25519
+known_host = /root/.ssh/known_hosts
+
+# Laravel Forge Server
+[Forge]
+cert = server.crt
+key = server.key
+
+# Generic Let's Encrypt / Certbot Server
+[Certbot]
+cert = fullchain.pem
+key = privkey.pem
+
+[example.com]
+server = Certbot
+user = deploy
+ip = 192.168.1.100
+port = 22
+target_path = /etc/letsencrypt/live/example.com
+proxy_path = /etc/nginx/ssl/example.com
+
+[example.ph]
+server = Forge
+user = deploy
+ip = 192.168.1.101
+port = 22
+target_path = /etc/nginx/ssl/example.ph
+proxy_path = /etc/nginx/ssl/example.ph

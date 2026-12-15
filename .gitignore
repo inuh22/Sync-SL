@@ -1,5 +1,6 @@
 
 # Configuration and secrets
+config.ini
 *.pem
 *.key
 *.crt
@@ -9,6 +10,8 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+dist/
 .venv/
 venv/
 
