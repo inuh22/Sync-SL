@@ -1,9 +1,9 @@
 import os
-import subprocess
 
 from sync_sl.deployer import deploy_pair, staging_directory
 from sync_sl.ini_parser import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from sync_sl.ssh_client import RemoteSession, SSHTransferError
+from sync_sl.validation import CertificateValidationError, validate_cert_and_key
 
 
 def main(config_path: str = DEFAULT_CONFIG_PATH) -> None:
@@ -46,27 +46,19 @@ def main(config_path: str = DEFAULT_CONFIG_PATH) -> None:
                         stage_dir=stage_dir,
                     )
 
-                    result = subprocess.run(
-                        [
-                            "openssl",
-                            "x509",
-                            "-in",
-                            cert_name,
-                            "-noout",
-                            "-checkhost",
-                            domain,
-                        ],
-                        cwd=stage_dir,
-                        capture_output=True,
-                        text=True,
-                    )
-                    if result.returncode != 0:
-                        print(f"[X] Certificate validation failed: {domain}")
+                    try:
+                        report = validate_cert_and_key(
+                            cert_path=staged_cert,
+                            key_path=staged_key,
+                            domain=domain,
+                            existing_cert_path=domain_cfg.proxy_path / cert_name,
+                        )
+                    except CertificateValidationError as error:
+                        print(f"[X] Validation failed for {domain}: {error}")
                         continue
-                    dom_check = result.stdout.strip()
-                    if dom_check == f"Hostname {domain} does NOT match certificate":
-                        print(f"[X] Skipping {dom_check}")
-                        continue
+
+                    for warning in report.warnings:
+                        print(f"[!] Warning: {warning}")
 
                     try:
                         deploy_pair(
@@ -77,7 +69,8 @@ def main(config_path: str = DEFAULT_CONFIG_PATH) -> None:
                             key_name=key_name,
                         )
                         print(
-                            f"[+] Deployed {cert_name} and {key_name} to {domain_cfg.proxy_path}"
+                            f"[+] Deployed {cert_name} and {key_name} to "
+                            f"{domain_cfg.proxy_path} (expires in {report.expires_in_days}d)"
                         )
                     except OSError as error:
                         print(f"[X] Deployment failed for {domain}: {error}")
