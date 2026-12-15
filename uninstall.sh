@@ -38,8 +38,8 @@ if [[ -d "$INSTALL_DIR" ]]; then
     echo "[+] Application removed"
 fi
 
-# Remove launcher
-if [[ -f "$BIN_PATH" ]]; then
+# Remove launcher (regular file or symlink, including dangling symlinks)
+if [[ -L "$BIN_PATH" || -f "$BIN_PATH" ]]; then
     rm -f -- "$BIN_PATH"
     echo "[+] Launcher removed"
 fi

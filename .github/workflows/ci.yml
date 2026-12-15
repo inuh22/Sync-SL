@@ -1,0 +1,265 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly Monday 04:00 UTC dependency vulnerability audit
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-analysis:
+    name: Lint, Type Check, Security & Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and static analysis tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Verify Python 3.10 syntax compatibility
+        run: |
+          python -c "
+          import ast, pathlib
+          files = sorted(pathlib.Path('src/sync_sl').glob('*.py'))
+          assert files, 'No source files found'
+          for path in files:
+              ast.parse(path.read_text(encoding='utf-8'), filename=str(path), feature_version=(3, 10))
+          print(f'Python 3.10 AST check passed for {len(files)} files')
+          "
+
+      - name: Ruff lint
+        run: |
+          if [ -d tests ]; then
+            ruff check src tests
+          else
+            ruff check src
+          fi
+
+      - name: Mypy static type check
+        run: mypy src/sync_sl
+
+      - name: Bandit security scan
+        run: bandit -r src/sync_sl -c pyproject.toml
+
+      - name: Repository hygiene and secret-leak checks
+        run: |
+          # Ensure no real config.ini or certificate/private key files are tracked in git
+          if git ls-files | grep -E '(^|/)config\.ini$|\.(pem|key|crt|cer)$'; then
+            echo "::error::Sensitive configuration or certificate/key file is tracked in git!"
+            exit 1
+          fi
+
+          # Ensure no hardcoded personal /home/ paths in config.ini.example
+          if grep -nE '/home/[^/]+' config.ini.example; then
+            echo "::error::Personal /home/ path detected in config.ini.example!"
+            exit 1
+          fi
+
+          # Ensure bare print() and openssl subprocess never sneak back into src/sync_sl
+          if grep -rnE '(^|[^.])\bprint\(' src/sync_sl/; then
+            echo "::error::Bare print() detected in src/sync_sl/; use logging or ui.py console instead."
+            exit 1
+          fi
+
+          if grep -rnE '\bopenssl\b' src/sync_sl/; then
+            echo "::error::openssl CLI invocation detected in src/sync_sl/; use cryptography instead."
+            exit 1
+          fi
+
+          echo "Repository hygiene checks passed"
+
+  shell-checks:
+    name: Shell Script Syntax & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: |
+          bash -n install.sh
+          bash -n uninstall.sh
+
+      - name: ShellCheck static analysis
+        run: shellcheck -S warning install.sh uninstall.sh
+
+  dependency-audit:
+    name: Dependency Vulnerability Audit (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install runtime package and pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install . pip-audit
+
+      - name: Audit installed packages for known CVEs
+        run: pip-audit --strict --desc
+
+  test-matrix:
+    name: Packaging & Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Build sdist & wheel and validate metadata
+        run: |
+          python -m pip install --upgrade pip
+          pip install build twine
+          python -m build
+          twine check dist/*
+
+      - name: Install built wheel into fresh isolated venv
+        run: |
+          python -m venv /tmp/ci-wheel-venv
+          /tmp/ci-wheel-venv/bin/pip install --upgrade pip
+          /tmp/ci-wheel-venv/bin/pip install dist/*.whl pytest pytest-cov
+
+      - name: CLI smoke tests from wheel entry point
+        run: |
+          /tmp/ci-wheel-venv/bin/sync-sl --version
+          /tmp/ci-wheel-venv/bin/sync-sl --help
+
+          # config.ini.example references non-existent /root/.ssh paths -> must exit 2
+          set +e
+          /tmp/ci-wheel-venv/bin/sync-sl --config config.ini.example --no-color
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::Expected exit code 2 for missing SSH files, got $rc"
+            exit 1
+          fi
+
+          # Mutually exclusive flags must exit 2
+          set +e
+          /tmp/ci-wheel-venv/bin/sync-sl --verbose --quiet
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::Expected exit code 2 for --verbose --quiet, got $rc"
+            exit 1
+          fi
+
+      - name: Run unit tests (pytest) and core module verification
+        run: |
+          if [ -d tests ]; then
+            /tmp/ci-wheel-venv/bin/pytest --cov=sync_sl --cov-report=term-missing
+          else
+            /tmp/ci-wheel-venv/bin/python -c '
+          import sys
+          from sync_sl import __version__
+          from sync_sl.ini_parser import load_config
+          from sync_sl.validation import hostname_matches
+
+          assert __version__
+          cfg = load_config("config.ini.example", check_ssh_files=False)
+          assert set(cfg.templates) == {"Forge", "Certbot"}
+          assert len(cfg.domains) == 2
+          assert hostname_matches("*.example.com", "api.example.com")
+          assert not hostname_matches("*.example.com", "example.com")
+          assert not hostname_matches("*.example.com", "a.b.example.com")
+          print("Core module verification passed on Python", sys.version.split()[0])
+          '
+          fi
+
+  installer-e2e:
+    name: Installer & Uninstaller E2E (sudo)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure python3-venv is available
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-venv
+
+      - name: Test fresh sudo ./install.sh
+        run: |
+          sudo ./install.sh
+
+          # Must work globally without activating any venv
+          test -L /usr/local/bin/sync-sl
+          sync-sl --version
+          sync-sl --help
+
+          # Config must be installed with strict 600 permissions
+          test -f /etc/sync-sl/config.ini
+          perms="$(sudo stat -c '%a' /etc/sync-sl/config.ini)"
+          if [ "$perms" != "600" ]; then
+            echo "::error::Expected /etc/sync-sl/config.ini mode 600, got $perms"
+            exit 1
+          fi
+
+      - name: Test idempotent re-install preserves /etc/sync-sl/config.ini
+        run: |
+          echo "# ci-preserve-sentinel" | sudo tee -a /etc/sync-sl/config.ini >/dev/null
+          sudo ./install.sh
+          sudo grep -q "# ci-preserve-sentinel" /etc/sync-sl/config.ini
+          sync-sl --version
+
+      - name: Test sudo ./uninstall.sh removes app & symlink while preserving config
+        run: |
+          echo "y" | sudo ./uninstall.sh
+          test ! -d /opt/sync-sl
+          test ! -L /usr/local/bin/sync-sl
+          test ! -e /usr/local/bin/sync-sl
+          test -f /etc/sync-sl/config.ini
+          sudo grep -q "# ci-preserve-sentinel" /etc/sync-sl/config.ini
+
+  ssh-integration-e2e:
+    name: Real OpenSSH/SFTP, X.509 & Proxy Rollback E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSH server and python3-venv
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server python3-venv
+          sudo mkdir -p /run/sshd
+
+      - name: Install Sync_SL via sudo ./install.sh
+        run: sudo ./install.sh
+
+      - name: Run 8 real OpenSSH/SFTP + X.509 + Proxy rollback E2E scenarios
+        run: /opt/sync-sl/.venv/bin/python .github/scripts/ssh_e2e_test.py

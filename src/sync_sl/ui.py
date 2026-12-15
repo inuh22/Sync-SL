@@ -1,9 +1,9 @@
 """Terminal UX, Rich logging, spinners, and summary table rendering for Sync_SL."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from rich.console import Console
@@ -38,10 +38,8 @@ def configure_logging(
     logger = logging.getLogger(LOGGER_NAME)
     for existing in list(logger.handlers):
         logger.removeHandler(existing)
-        try:
+        with suppress(Exception):
             existing.close()
-        except Exception:
-            pass
 
     logger.propagate = False
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)

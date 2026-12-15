@@ -7,6 +7,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 DEFAULT_EXPIRY_WARN_DAYS = 14
@@ -76,7 +77,7 @@ def _load_cert_chain(cert_path: Path) -> list[x509.Certificate]:
     return certs
 
 
-def _load_unencrypted_private_key(key_path: Path):
+def _load_unencrypted_private_key(key_path: Path) -> PrivateKeyTypes:
     try:
         key_bytes = key_path.read_bytes()
     except OSError as exc:
@@ -183,7 +184,10 @@ def _check_hostname(leaf: x509.Certificate, domain: str) -> None:
         )
 
 
-def _check_key_matches_cert(leaf: x509.Certificate, private_key) -> None:
+def _check_key_matches_cert(
+    leaf: x509.Certificate,
+    private_key: PrivateKeyTypes,
+) -> None:
     cert_pub = leaf.public_key().public_bytes(
         serialization.Encoding.DER,
         serialization.PublicFormat.SubjectPublicKeyInfo,

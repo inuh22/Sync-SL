@@ -1,16 +1,16 @@
 """Secure staging, idempotent SHA-256 change detection, atomic deployment, and rollback."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import secrets
 import shlex
 import stat
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
 
 from sync_sl.models import ProxyConfig
 
@@ -124,10 +124,8 @@ def _pair_matches_on_disk(
 def _unlink_quietly(path: Path | None) -> None:
     if path is None:
         return
-    try:
+    with suppress(OSError):
         path.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -140,9 +138,8 @@ def _fsync_dir(directory: Path) -> None:
     except OSError:
         return
     try:
-        os.fsync(dir_fd)
-    except OSError:
-        pass
+        with suppress(OSError):
+            os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
 
@@ -359,7 +356,7 @@ def _run_proxy_command(stage: str, command: str, *, timeout: float) -> str:
         )
 
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # nosec B603
             argv,
             shell=False,
             capture_output=True,

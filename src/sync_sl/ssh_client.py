@@ -1,9 +1,10 @@
 """Hardened Paramiko SSH and SFTP client utilities for Sync_SL."""
 
 import os
-from pathlib import Path
 import posixpath
 import stat
+from contextlib import suppress
+from pathlib import Path
 from types import TracebackType
 
 import paramiko
@@ -24,10 +25,8 @@ class RemoteFileError(SSHTransferError):
 
 
 def _unlink_quietly(path: Path) -> None:
-    try:
+    with suppress(OSError):
         path.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 class RemoteSession:
@@ -93,10 +92,8 @@ class RemoteSession:
     ) -> None:
         try:
             if self._sftp is not None:
-                try:
+                with suppress(Exception):
                     self._sftp.close()
-                except Exception:
-                    pass
         finally:
             self._sftp = None
             if self._client is not None:

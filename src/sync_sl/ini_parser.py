@@ -3,10 +3,10 @@
 import configparser
 import ipaddress
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shlex
 import stat
+from pathlib import Path, PurePosixPath
 
 from sync_sl.models import (
     DEFAULT_CONNECT_TIMEOUT,
