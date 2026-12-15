@@ -9,9 +9,8 @@ from types import TracebackType
 import paramiko
 
 from sync_sl.deployer import CERT_FILE_MODE, KEY_FILE_MODE
+from sync_sl.models import DEFAULT_CONNECT_TIMEOUT, DEFAULT_SFTP_TIMEOUT
 
-DEFAULT_CONNECT_TIMEOUT = 10.0
-DEFAULT_SFTP_TIMEOUT = 15.0
 MAX_REMOTE_FILE_BYTES = 1_048_576  # 1 MiB
 DOWNLOAD_CHUNK_BYTES = 65_536  # 64 KiB
 

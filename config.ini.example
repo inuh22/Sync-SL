@@ -4,6 +4,7 @@ known_host = /root/.ssh/known_hosts
 # Optional timeout in seconds (defaults: 10s connect/auth, 15s SFTP)
 # timeout = 10
 
+# Server templates: any section defining 'cert' and 'key' can be referenced by domains
 # Laravel Forge Server
 [Forge]
 cert = server.crt
