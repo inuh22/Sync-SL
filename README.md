@@ -66,7 +66,7 @@ Clone the repository:
 
 ```bash
 git clone https://github.com/inuh22/Sync-SL.git
-cd Sync-SL
+cd Sync_SL
 ```
 
 Run the installer:
