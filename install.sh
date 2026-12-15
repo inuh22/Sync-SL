@@ -12,6 +12,7 @@ SYSTEMD_DIR="/etc/systemd/system"
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="python3"
 WITH_SYSTEMD=false
+FRESH_CONFIG=false
 
 usage() {
     cat <<'EOF'
@@ -159,6 +160,7 @@ chmod 750 "$CONFIG_DIR"
 # Preserve existing configuration
 if [[ ! -f "$CONFIG_DIR/config.ini" ]]; then
     install -m 600 "$SOURCE_DIR/config.ini.example" "$CONFIG_DIR/config.ini"
+    FRESH_CONFIG=true
     echo "[+] Configuration installed"
 else
     echo "[!] Existing configuration preserved"
@@ -224,4 +226,12 @@ if [[ "$WITH_SYSTEMD" == true ]]; then
     echo "[+] Systemd Timer: sync-sl.timer (check with: systemctl list-timers sync-sl.timer)"
 fi
 echo ""
-echo "Run using: sudo sync-sl"
+if [[ "$FRESH_CONFIG" == true ]]; then
+    echo "Next steps:"
+    echo "  1. Edit $CONFIG_DIR/config.ini with your SSH paths, servers, and domains"
+    echo "  2. Validate your config: sudo sync-sl -t"
+    echo "  3. Preview changes:      sudo sync-sl --dry-run"
+    echo "  4. Run synchronization:  sudo sync-sl"
+else
+    echo "Run using: sudo sync-sl"
+fi
