@@ -1,8 +1,9 @@
-"""Secure staging, atomic certificate deployment, and rollback utilities."""
+"""Secure staging, idempotent SHA-256 change detection, atomic deployment, and rollback."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -61,6 +62,15 @@ class DeploymentBackup:
             _fsync_dir(directory)
 
 
+@dataclass(frozen=True)
+class DeployOutcome:
+    """Outcome of deploying a cert and key pair to proxy_path."""
+
+    changed: bool
+    backup: DeploymentBackup | None = None
+    permissions_repaired: bool = False
+
+
 @contextmanager
 def staging_directory(prefix: str = "sync-sl-") -> Iterator[Path]:
     """Create a private (0700) temporary directory that is always cleaned up."""
@@ -68,6 +78,43 @@ def staging_directory(prefix: str = "sync-sl-") -> Iterator[Path]:
         stage_path = Path(tmpdir)
         os.chmod(stage_path, STAGING_DIR_MODE)
         yield stage_path
+
+
+def sha256_bytes(data: bytes) -> str:
+    """Return the hex SHA-256 digest of bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str | None:
+    """Return the hex SHA-256 digest of a regular file, or None if missing/non-regular."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        return sha256_bytes(path.read_bytes())
+    except OSError:
+        return None
+
+
+def _pair_matches_on_disk(
+    cert_bytes: bytes,
+    key_bytes: bytes,
+    cert_dst: Path,
+    key_dst: Path,
+) -> bool:
+    """Check whether both destination files exist as regular files with matching SHA-256."""
+    deployed_cert_hash = sha256_file(cert_dst)
+    if deployed_cert_hash is None or deployed_cert_hash != sha256_bytes(cert_bytes):
+        return False
+
+    deployed_key_hash = sha256_file(key_dst)
+    if deployed_key_hash is None or deployed_key_hash != sha256_bytes(key_bytes):
+        return False
+
+    return True
 
 
 def _unlink_quietly(path: Path | None) -> None:
@@ -155,26 +202,57 @@ def deploy_pair(
     proxy_path: Path,
     cert_name: str,
     key_name: str,
-) -> DeploymentBackup:
-    """Atomically deploy a validated cert and key pair into `proxy_path`.
+    *,
+    dry_run: bool = False,
+) -> DeployOutcome:
+    """Idempotently and atomically deploy a validated cert and key pair into `proxy_path`.
 
-    - Reads both staged files before touching `proxy_path`.
-    - Creates `proxy_path` (0755 if new) and snapshots any existing files.
-    - Writes both temp files inside `proxy_path` (same filesystem) with 0600 initial mode,
-      preserving existing uid/gid when running as root, and setting 0644/0600 before swap.
-    - Atomically swaps both files with `os.replace()`. If swapping the key fails after
-      the cert was replaced, automatically restores the previous cert snapshot.
+    - Compares SHA-256 digests against currently deployed files:
+      * If bytes and permissions (0644/0600) both match, skips all disk writes.
+      * If bytes match but permissions drifted, repairs permissions in place via chmod
+        without rewriting contents or triggering a proxy reload.
+    - When content changed (or files are new), creates hidden 0600 temp files inside
+      `proxy_path`, preserves existing uid/gid when root, sets 0644/0600 + fsync, swaps
+      atomically with `os.replace()`, and restores the snapshot if the second swap fails.
     """
     cert_bytes = staged_cert.read_bytes()
     key_bytes = staged_key.read_bytes()
+
+    cert_dst = proxy_path / cert_name
+    key_dst = proxy_path / key_name
+
+    if _pair_matches_on_disk(cert_bytes, key_bytes, cert_dst, key_dst):
+        cert_mode = stat.S_IMODE(os.lstat(cert_dst).st_mode)
+        key_mode = stat.S_IMODE(os.lstat(key_dst).st_mode)
+        repaired = False
+
+        if cert_mode != CERT_FILE_MODE:
+            if not dry_run:
+                os.chmod(cert_dst, CERT_FILE_MODE)
+            repaired = True
+
+        if key_mode != KEY_FILE_MODE:
+            if not dry_run:
+                os.chmod(key_dst, KEY_FILE_MODE)
+            repaired = True
+
+        return DeployOutcome(
+            changed=False,
+            backup=None,
+            permissions_repaired=repaired,
+        )
+
+    if dry_run:
+        return DeployOutcome(
+            changed=True,
+            backup=None,
+            permissions_repaired=False,
+        )
 
     existed_before = proxy_path.exists()
     proxy_path.mkdir(mode=PROXY_DIR_MODE, parents=True, exist_ok=True)
     if not existed_before:
         os.chmod(proxy_path, PROXY_DIR_MODE)
-
-    cert_dst = proxy_path / cert_name
-    key_dst = proxy_path / key_name
 
     backup = DeploymentBackup(
         cert=_snapshot_file(cert_dst),
@@ -217,4 +295,8 @@ def deploy_pair(
         raise
 
     _fsync_dir(proxy_path)
-    return backup
+    return DeployOutcome(
+        changed=True,
+        backup=backup,
+        permissions_repaired=False,
+    )
