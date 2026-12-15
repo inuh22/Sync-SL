@@ -5,10 +5,12 @@ import ipaddress
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import stat
 
 from sync_sl.models import (
     DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_PROXY_TIMEOUT,
     DEFAULT_SFTP_TIMEOUT,
     AppConfig,
     DomainConfig,
@@ -183,15 +185,49 @@ def _parse_ssh_section(
     )
 
 
-def _parse_proxy_section(config: configparser.ConfigParser) -> ProxyConfig | None:
+def _parse_proxy_section(
+    config: configparser.ConfigParser,
+    errors: list[str],
+) -> ProxyConfig | None:
     if "Proxy" not in config:
         return None
     section = config["Proxy"]
     test_cmd = section.get("test_cmd", "").strip() or None
     reload_cmd = section.get("reload_cmd", "").strip() or None
+    raw_timeout = section.get("timeout", "").strip()
+
+    proxy_ok = True
+    for key_name, cmd_value in (("test_cmd", test_cmd), ("reload_cmd", reload_cmd)):
+        if cmd_value is None:
+            continue
+        try:
+            tokens = shlex.split(cmd_value)
+        except ValueError as exc:
+            errors.append(f"[Proxy] invalid '{key_name}' syntax: {exc}.")
+            proxy_ok = False
+        else:
+            if not tokens:
+                errors.append(f"[Proxy] invalid '{key_name}': command is empty.")
+                proxy_ok = False
+
+    timeout = DEFAULT_PROXY_TIMEOUT
+    if raw_timeout:
+        try:
+            parsed_timeout = float(raw_timeout)
+            if parsed_timeout <= 0:
+                raise ValueError("must be > 0")
+            timeout = parsed_timeout
+        except ValueError:
+            errors.append(
+                f"[Proxy] invalid 'timeout' value '{raw_timeout}' (must be a positive number)."
+            )
+            proxy_ok = False
+
+    if not proxy_ok:
+        return None
     if test_cmd is None and reload_cmd is None:
         return None
-    return ProxyConfig(test_cmd=test_cmd, reload_cmd=reload_cmd)
+    return ProxyConfig(test_cmd=test_cmd, reload_cmd=reload_cmd, timeout=timeout)
 
 
 def load_config(
@@ -233,7 +269,7 @@ def load_config(
         warnings,
         check_ssh_files=check_ssh_files,
     )
-    proxy_config = _parse_proxy_section(config)
+    proxy_config = _parse_proxy_section(config, errors)
 
     templates: dict[str, ServerTemplate] = {}
     domain_sections: list[str] = []

@@ -6,6 +6,7 @@ from pathlib import Path
 
 DEFAULT_CONNECT_TIMEOUT = 10.0
 DEFAULT_SFTP_TIMEOUT = 15.0
+DEFAULT_PROXY_TIMEOUT = 30.0
 
 
 @dataclass(frozen=True)
@@ -43,10 +44,11 @@ class DomainConfig:
 
 @dataclass(frozen=True)
 class ProxyConfig:
-    """Optional reverse proxy test and reload commands (used in Step 3.2)."""
+    """Optional reverse proxy test and reload commands."""
 
     test_cmd: str | None = None
     reload_cmd: str | None = None
+    timeout: float = DEFAULT_PROXY_TIMEOUT
 
 
 @dataclass(frozen=True)

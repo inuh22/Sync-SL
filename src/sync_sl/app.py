@@ -7,7 +7,13 @@ from pathlib import Path
 from rich.console import Console
 
 from sync_sl import __version__
-from sync_sl.deployer import deploy_pair, staging_directory
+from sync_sl.deployer import (
+    DeploymentBackup,
+    ProxyCommandError,
+    deploy_pair,
+    staging_directory,
+    test_and_reload_proxy,
+)
 from sync_sl.ini_parser import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from sync_sl.models import DomainConfig, SyncResult, SyncStatus
 from sync_sl.ssh_client import RemoteSession, SSHTransferError
@@ -65,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help="Override anti-downgrade protection when replacing with an earlier-expiring cert.",
+    )
+    parser.add_argument(
+        "--no-reload",
+        action="store_true",
+        help="Skip configured [Proxy] test_cmd and reload_cmd even if certificates changed.",
     )
 
     verbosity = parser.add_mutually_exclusive_group()
@@ -181,6 +192,7 @@ def run_sync(
 
         ssh = app_config.ssh
         results: list[SyncResult] = []
+        deployed_backups: list[tuple[str, DeploymentBackup]] = []
         show_spinner = not args.quiet and not args.verbose
 
         for domain_cfg in target_domains:
@@ -273,6 +285,8 @@ def run_sync(
                                 continue
 
                             if outcome.changed:
+                                if outcome.backup is not None:
+                                    deployed_backups.append((domain, outcome.backup))
                                 msg = (
                                     "Would deploy (dry-run)"
                                     if args.dry_run
@@ -341,10 +355,72 @@ def run_sync(
                     )
                 )
 
+        proxy_failed = False
+        if app_config.proxy is not None:
+            if args.dry_run:
+                if any(r.status is SyncStatus.UPDATED for r in results):
+                    logger.info("Dry-run: would run configured [Proxy] test/reload.")
+            elif not deployed_backups:
+                logger.debug("No certificates changed; skipping [Proxy] test/reload.")
+            elif args.no_reload:
+                logger.info("Skipping [Proxy] test/reload (--no-reload).")
+            else:
+                try:
+                    with domain_spinner(
+                        active_console,
+                        "Testing and reloading reverse proxy...",
+                        enabled=show_spinner,
+                    ):
+                        proxy_res = test_and_reload_proxy(
+                            app_config.proxy,
+                            deployed_backups,
+                        )
+                    if proxy_res.tested and proxy_res.reloaded:
+                        logger.info("Reverse proxy configuration test passed and proxy reloaded.")
+                    elif proxy_res.tested:
+                        logger.info("Reverse proxy configuration test passed.")
+                    elif proxy_res.reloaded:
+                        logger.info("Reverse proxy reloaded.")
+                except ProxyCommandError as error:
+                    proxy_failed = True
+                    logger.error("%s", error)
+                    if error.output:
+                        for line in error.output.splitlines():
+                            logger.error("  %s", line)
+
+                    if error.stage == "test":
+                        rolled_back_domains = {d for d, _ in deployed_backups}
+                        if error.rollback_errors:
+                            for rb_err in error.rollback_errors:
+                                logger.error("Rollback failed for %s", rb_err)
+                        else:
+                            logger.warning(
+                                "Rolled back %d modified domain(s) after proxy test failure.",
+                                len(rolled_back_domains),
+                            )
+                        results = [
+                            SyncResult(
+                                domain=r.domain,
+                                server=r.server,
+                                status=SyncStatus.FAILED,
+                                expires_in_days=r.expires_in_days,
+                                message="Rolled back: proxy test failed",
+                            )
+                            if r.domain in rolled_back_domains
+                            else r
+                            for r in results
+                        ]
+                    else:
+                        logger.warning(
+                            "Proxy reload failed; verified certificates remain deployed on disk."
+                        )
+
         if not args.quiet:
             render_summary_table(active_console, results, dry_run=args.dry_run)
 
-        has_failures = any(r.status is SyncStatus.FAILED for r in results)
+        has_failures = proxy_failed or any(
+            r.status is SyncStatus.FAILED for r in results
+        )
         return EXIT_DOMAIN_FAILURE if has_failures else EXIT_OK
     finally:
         if file_handler is not None:

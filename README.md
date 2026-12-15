@@ -92,6 +92,11 @@ Example structure:
 location = /root/.ssh/id_ed25519
 known_host = /root/.ssh/known_hosts
 
+# Optional: test and reload reverse proxy only when certificates change
+[Proxy]
+test_cmd = nginx -t
+reload_cmd = systemctl reload nginx
+
 [Forge]
 cert = server.crt
 key = server.key
@@ -129,6 +134,7 @@ sudo sync-sl --config /etc/sync-sl/config.ini
 sudo sync-sl --domain example.com --domain api.example.com
 sudo sync-sl --dry-run --verbose
 sudo sync-sl --force
+sudo sync-sl --no-reload
 sudo sync-sl --quiet --log-file /var/log/sync-sl.log
 sudo sync-sl --no-color
 sync-sl --version

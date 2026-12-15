@@ -7,8 +7,12 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import shlex
 import stat
+import subprocess
 import tempfile
+
+from sync_sl.models import ProxyConfig
 
 CERT_FILE_MODE = 0o644
 KEY_FILE_MODE = 0o600
@@ -300,3 +304,139 @@ def deploy_pair(
         backup=backup,
         permissions_repaired=False,
     )
+
+
+class ProxyCommandError(Exception):
+    """Raised when a reverse proxy test or reload command fails."""
+
+    def __init__(
+        self,
+        *,
+        stage: str,
+        command: str,
+        message: str,
+        returncode: int | None = None,
+        output: str = "",
+        rollback_errors: tuple[str, ...] = (),
+    ) -> None:
+        self.stage = stage
+        self.command = command
+        self.returncode = returncode
+        self.output = output
+        self.rollback_errors = rollback_errors
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class ProxyReloadResult:
+    """Outcome of executing configured reverse proxy test and reload commands."""
+
+    tested: bool
+    reloaded: bool
+
+
+def _format_cmd_output(stdout: str | None, stderr: str | None) -> str:
+    parts = [part.strip() for part in (stderr, stdout) if part and part.strip()]
+    return "\n".join(parts)
+
+
+def _run_proxy_command(stage: str, command: str, *, timeout: float) -> str:
+    """Execute a proxy command safely using shlex.split() and shell=False."""
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ProxyCommandError(
+            stage=stage,
+            command=command,
+            message=f"Invalid proxy {stage} command syntax '{command}': {exc}",
+        ) from exc
+
+    if not argv:
+        raise ProxyCommandError(
+            stage=stage,
+            command=command,
+            message=f"Proxy {stage} command is empty.",
+        )
+
+    try:
+        completed = subprocess.run(
+            argv,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout
+        stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
+        output = _format_cmd_output(stdout, stderr)
+        raise ProxyCommandError(
+            stage=stage,
+            command=command,
+            message=f"Proxy {stage} command timed out after {timeout}s: '{command}'",
+            output=output,
+        ) from exc
+    except OSError as exc:
+        raise ProxyCommandError(
+            stage=stage,
+            command=command,
+            message=f"Failed to execute proxy {stage} command '{command}': {exc}",
+        ) from exc
+
+    output = _format_cmd_output(completed.stdout, completed.stderr)
+    if completed.returncode != 0:
+        raise ProxyCommandError(
+            stage=stage,
+            command=command,
+            message=(
+                f"Proxy {stage} command failed with exit code {completed.returncode}: "
+                f"'{command}'"
+            ),
+            returncode=completed.returncode,
+            output=output,
+        )
+    return output
+
+
+def rollback_deployments(
+    backups: list[tuple[str, DeploymentBackup]],
+) -> list[str]:
+    """Restore all deployment backups in reverse order, returning any error messages."""
+    rollback_errors: list[str] = []
+    for domain, backup in reversed(backups):
+        try:
+            backup.restore()
+        except OSError as exc:
+            rollback_errors.append(f"{domain}: {exc}")
+    return rollback_errors
+
+
+def test_and_reload_proxy(
+    proxy: ProxyConfig,
+    backups: list[tuple[str, DeploymentBackup]],
+) -> ProxyReloadResult:
+    """Run configured proxy test_cmd (rolling back all backups on failure), then reload_cmd."""
+    tested = False
+    reloaded = False
+
+    if proxy.test_cmd:
+        try:
+            _run_proxy_command("test", proxy.test_cmd, timeout=proxy.timeout)
+        except ProxyCommandError as exc:
+            rb_errors = rollback_deployments(backups)
+            raise ProxyCommandError(
+                stage="test",
+                command=exc.command,
+                message=str(exc),
+                returncode=exc.returncode,
+                output=exc.output,
+                rollback_errors=tuple(rb_errors),
+            ) from exc
+        tested = True
+
+    if proxy.reload_cmd:
+        _run_proxy_command("reload", proxy.reload_cmd, timeout=proxy.timeout)
+        reloaded = True
+
+    return ProxyReloadResult(tested=tested, reloaded=reloaded)
