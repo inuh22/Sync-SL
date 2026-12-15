@@ -121,7 +121,24 @@ Run Sync_SL:
 sudo sync-sl
 ```
 
-The application reads the configuration, connects to the configured servers, and processes their certificate files.
+### CLI Options
+
+```bash
+sync-sl --help
+sudo sync-sl --config /etc/sync-sl/config.ini
+sudo sync-sl --domain example.com --domain api.example.com
+sudo sync-sl --dry-run --verbose
+sudo sync-sl --force
+sudo sync-sl --quiet --log-file /var/log/sync-sl.log
+sudo sync-sl --no-color
+sync-sl --version
+```
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | All targeted domains succeeded (`Updated` or `Unchanged`) |
+| `1` | One or more domains failed during transfer, validation, or deployment |
+| `2` | CLI usage error, unknown `--domain`, or configuration pre-flight error |
 
 ## Uninstallation
 
