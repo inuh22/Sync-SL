@@ -106,6 +106,39 @@ def _is_template_section(section: configparser.SectionProxy) -> bool:
     return has_template_keys and not has_domain_keys
 
 
+def _check_readable_file(
+    path: Path,
+    label: str,
+    errors: list[str],
+) -> os.stat_result | None:
+    """Verify a file exists, is a regular file, and is readable without crashing on PermissionError."""
+    try:
+        st = path.stat()
+    except PermissionError:
+        errors.append(
+            f"{label} cannot be accessed (permission denied): '{path}'. Try running: sudo sync-sl"
+        )
+        return None
+    except FileNotFoundError:
+        errors.append(f"{label} not found: '{path}'.")
+        return None
+    except OSError as exc:
+        errors.append(f"{label} cannot be accessed ('{path}'): {exc}.")
+        return None
+
+    if not stat.S_ISREG(st.st_mode):
+        errors.append(f"{label} is not a regular file: '{path}'.")
+        return None
+
+    if not os.access(path, os.R_OK):
+        errors.append(
+            f"{label} is not readable (permission denied): '{path}'. Try running: sudo sync-sl"
+        )
+        return None
+
+    return st
+
+
 def _parse_ssh_section(
     config: configparser.ConfigParser,
     errors: list[str],
@@ -148,14 +181,11 @@ def _parse_ssh_section(
     if check_ssh_files:
         if raw_key:
             key_path = Path(raw_key)
-            if not key_path.is_file():
-                errors.append(f"[SSH] private key file not found: '{key_path}'.")
-                section_ok = False
-            elif not os.access(key_path, os.R_OK):
-                errors.append(f"[SSH] private key file is not readable: '{key_path}'.")
+            key_stat = _check_readable_file(key_path, "[SSH] private key file", errors)
+            if key_stat is None:
                 section_ok = False
             else:
-                key_mode = stat.S_IMODE(key_path.stat().st_mode)
+                key_mode = stat.S_IMODE(key_stat.st_mode)
                 if key_mode & 0o077:
                     warnings.append(
                         f"SSH private key '{key_path}' has permissions {oct(key_mode)}; recommended 0o600."
@@ -163,15 +193,7 @@ def _parse_ssh_section(
 
         if raw_known_hosts:
             known_hosts_path = Path(raw_known_hosts)
-            if not known_hosts_path.is_file():
-                errors.append(
-                    f"[SSH] known_hosts file not found: '{known_hosts_path}'."
-                )
-                section_ok = False
-            elif not os.access(known_hosts_path, os.R_OK):
-                errors.append(
-                    f"[SSH] known_hosts file is not readable: '{known_hosts_path}'."
-                )
+            if _check_readable_file(known_hosts_path, "[SSH] known_hosts file", errors) is None:
                 section_ok = False
 
     if not section_ok:
@@ -241,7 +263,16 @@ def load_config(
     and domain sections in a single pass and raises ConfigError if any check fails.
     """
     path = Path(config_path)
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except PermissionError as exc:
+        raise ConfigError(
+            [
+                f"Permission denied: cannot access configuration '{path}'. Try running: sudo sync-sl"
+            ]
+        ) from exc
+
+    if not exists:
         raise ConfigError([f"Configuration file not found: '{path}'."])
 
     if not os.access(path, os.R_OK):

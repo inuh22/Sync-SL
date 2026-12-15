@@ -303,7 +303,10 @@ def main() -> int:
             assert r7.returncode == 1, f"expected proxy-test-fail exit 1, got {r7.returncode}"
             assert (proxy_dir / "fullchain.pem").read_bytes() == cert_60, "cert was not rolled back!"
             assert (proxy_dir / "privkey.pem").read_bytes() == key_60, "key was not rolled back!"
-            assert "Rolled back: proxy test failed" in r7.stdout
+            normalized_r7 = " ".join(r7.stdout.split())
+            assert "Rolled back" in normalized_r7 and "proxy test failed" in normalized_r7, (
+                f"Expected rollback note in stdout, got:\n{r7.stdout}"
+            )
             assert lines_in(test_count) == 3 and lines_in(reload_count) == 2
             print("[E2E PASS 7/8] Failed proxy test_cmd rolled back files and aborted reload")
 
