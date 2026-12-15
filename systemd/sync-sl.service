@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync_SL SSL/TLS Certificate Synchronization
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sync-sl --no-color
+PrivateTmp=true
+UMask=0027
+SyslogIdentifier=sync-sl

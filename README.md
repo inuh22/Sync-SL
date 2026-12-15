@@ -73,7 +73,30 @@ Run the installer:
 sudo ./install.sh
 ```
 
-The installer sets up `/opt/sync-sl/.venv`, installs the `sync-sl` package via `pyproject.toml`, links `/usr/local/bin/sync-sl`, and installs the starter configuration from `config.ini.example` if `/etc/sync-sl/config.ini` does not already exist.
+Optional flags:
+
+```bash
+# Install and enable the twice-daily systemd timer (03:00 & 15:00)
+sudo ./install.sh --with-systemd
+
+# Use a specific Python 3.10+ interpreter
+sudo ./install.sh --python /usr/bin/python3.12
+
+# View installer options
+./install.sh --help
+```
+
+The installer verifies Python 3.10+ and `venv`/`ensurepip` availability, creates (or auto-heals) `/opt/sync-sl/.venv`, upgrades `pip`, installs the `sync-sl` package via `pyproject.toml`, links `/usr/local/bin/sync-sl`, installs `/etc/sync-sl/config.ini` (`0600`) from `config.ini.example` if missing, and runs a post-install smoke test (`sync-sl --version` + core imports) before reporting success.
+
+### Scheduled Sync (`systemd`)
+
+When installed with `--with-systemd`, `systemd/sync-sl.service` and `systemd/sync-sl.timer` run `sync-sl --no-color` twice daily (`03:00` and `15:00` with up to 15 minutes random delay and `Persistent=true`):
+
+```bash
+systemctl list-timers sync-sl.timer
+systemctl status sync-sl.timer
+journalctl -u sync-sl -n 50 --no-pager
+```
 
 ## Configuration
 
@@ -154,7 +177,17 @@ Run the uninstall script:
 sudo ./uninstall.sh
 ```
 
-The uninstall process removes the application and launcher while preserving the configuration directory.
+Optional flags:
+
+```bash
+# Non-interactive uninstall (preserves /etc/sync-sl)
+sudo ./uninstall.sh --yes
+
+# Remove application, systemd units, AND /etc/sync-sl configuration
+sudo ./uninstall.sh --yes --purge
+```
+
+The uninstall process removes `/opt/sync-sl`, `/usr/local/bin/sync-sl`, and any installed `systemd` units while preserving `/etc/sync-sl` by default (unless `--purge` is passed).
 
 ## Roadmap
 
