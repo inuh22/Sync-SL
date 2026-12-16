@@ -294,12 +294,14 @@ def test_config_test_flag_warn_days_empty_domains_log_error_and_ctrl_c(
         encoding="utf-8",
     )
 
-    # 1. -t validates without any SSH calls
+    # 1. -t validates without any SSH calls and writes to --log when provided
     ssh_mock = MagicMock()
+    test_log = tmp_path / "test_config.log"
     with patch("sync_sl.ssh_client.paramiko.SSHClient", ssh_mock):
-        code_t, out_t = _run_cli(["-t", "--config", str(cfg)])
+        code_t, out_t = _run_cli(["-t", "--config", str(cfg), "--log", str(test_log)])
     assert code_t == EXIT_OK
     assert "Configuration OK" in out_t and "1 domain" in out_t and "proxy configured" in out_t
+    assert "Configuration OK" in test_log.read_text(encoding="utf-8")
     ssh_mock.assert_not_called()
 
     # -t --quiet suppresses OK line
@@ -347,3 +349,79 @@ def test_config_test_flag_warn_days_empty_domains_log_error_and_ctrl_c(
         code_int = main(["--config", str(cfg), "--no-color"])
     assert code_int == EXIT_INTERRUPTED
     assert "Aborted by user." in capsys.readouterr().err
+
+
+def test_ssh_connection_reuse_per_host_and_error_isolation(
+    tmp_path: Path,
+    ssh_files: tuple[Path, Path],
+    cert_factory: Any,
+    mock_sftp_client_factory: Any,
+) -> None:
+    key_path, known_hosts = ssh_files
+    p1 = tmp_path / "s1"
+    p2 = tmp_path / "s2"
+    p3 = tmp_path / "s3"
+    p4 = tmp_path / "s4"
+
+    # Three domains share 192.0.2.50:22 as deploy; one domain is on 192.0.2.60:22
+    cfg = tmp_path / "reuse.ini"
+    cfg.write_text(
+        f"[SSH]\nlocation = {key_path}\nknown_host = {known_hosts}\n"
+        "[Certbot]\ncert = fullchain.pem\nkey = privkey.pem\n"
+        f"[s1.example.com]\nserver = Certbot\nuser = deploy\nip = 192.0.2.50\nport = 22\ntarget_path = /s1\nproxy_path = {p1}\n"
+        f"[missing.example.com]\nserver = Certbot\nuser = deploy\nip = 192.0.2.50\nport = 22\ntarget_path = /missing\nproxy_path = {p2}\n"
+        f"[s2.example.com]\nserver = Certbot\nuser = deploy\nip = 192.0.2.50\nport = 22\ntarget_path = /s2\nproxy_path = {p3}\n"
+        f"[other.example.com]\nserver = Certbot\nuser = deploy\nip = 192.0.2.60\nport = 22\ntarget_path = /other\nproxy_path = {p4}\n",
+        encoding="utf-8",
+    )
+
+    c1, k1 = cert_factory.make_bundle("s1.example.com", days_after=60)
+    c2, k2 = cert_factory.make_bundle("s2.example.com", days_after=60)
+    c4, k4 = cert_factory.make_bundle("other.example.com", days_after=60)
+    remote_files = {
+        "/s1/fullchain.pem": c1,
+        "/s1/privkey.pem": k1,
+        "/s2/fullchain.pem": c2,
+        "/s2/privkey.pem": k2,
+        "/other/fullchain.pem": c4,
+        "/other/privkey.pem": k4,
+    }
+    base_factory = mock_sftp_client_factory(remote_files)
+    created_clients: list[MagicMock] = []
+
+    def tracking_factory() -> MagicMock:
+        client = base_factory()
+        created_clients.append(client)
+        return client
+
+    with patch("sync_sl.ssh_client.paramiko.SSHClient", side_effect=tracking_factory):
+        code, out = _run_cli(["--config", str(cfg)])
+
+    # 4 domains across 2 distinct hosts -> exactly 2 SSH sessions opened & closed!
+    assert len(created_clients) == 2
+    for client in created_clients:
+        client.connect.assert_called_once()
+        client.close.assert_called_once()
+
+    # missing.example.com failed with RemoteFileError without interrupting s1 or s2 on the same session!
+    assert code == EXIT_DOMAIN_FAILURE
+    assert (p1 / "fullchain.pem").read_bytes() == c1
+    assert not p2.exists()
+    assert (p3 / "fullchain.pem").read_bytes() == c2
+    assert (p4 / "fullchain.pem").read_bytes() == c4
+    assert "3 updated, 0 unchanged, 1 failed" in out
+
+    # Connection failure to shared host attempts connect ONLY once and marks all domains on that host failed
+    connect_attempts = 0
+
+    def failing_session(*args: Any, **kwargs: Any) -> Any:
+        nonlocal connect_attempts
+        connect_attempts += 1
+        raise SSHTransferError("host unreachable")
+
+    with patch("sync_sl.app.RemoteSession", side_effect=failing_session):
+        code_fail, out_fail = _run_cli(["--config", str(cfg), "-d", "s1.example.com", "-d", "s2.example.com"])
+
+    assert connect_attempts == 1
+    assert code_fail == EXIT_DOMAIN_FAILURE
+    assert "0 updated, 0 unchanged, 2 failed" in out_fail

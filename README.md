@@ -11,7 +11,7 @@ It connects to remote servers through SSH, retrieves certificate and private key
 
 ## Features
 
-- **Hardened SSH & SFTP** — Strict key-only authentication, `known_hosts` verification (`RejectPolicy`), explicit connection/SFTP timeouts, symlink-following `stat()` checks, and streaming `1 MiB` size caps via Paramiko.
+- **Hardened SSH & SFTP** — Strict key-only authentication, `known_hosts` verification (`RejectPolicy`), per-host SSH connection reuse across multiple domains, explicit connection/SFTP timeouts, symlink-following `stat()` checks, and streaming `1 MiB` size caps via Paramiko.
 - **Pure-Python Certificate & Chain Validation** — Powered by `cryptography` (no `openssl` subprocess): verifies PEM integrity, unencrypted private keys, RFC 6125 SAN/wildcard hostname matching, RSA/ECDSA/Ed25519 cert↔key pair matching, leaf non-CA & ordered chain signatures, `serverAuth` EKU, expiry warnings (`--warn-days`), and anti-downgrade protection (`--force`).
 - **Secure Staging & Atomic Deployment** — Private `0700` temporary staging, same-filesystem `0600`/`O_NOFOLLOW` temp writes, atomic `os.replace()` swaps, ownership preservation, and automatic pair-level rollback.
 - **SHA-256 Idempotency & Permission Repair** — Skips disk writes and proxy reloads when certs are unchanged, and repairs drifted permissions (`0644` cert / `0600` key) in place.
@@ -89,6 +89,20 @@ sudo ./install.sh --python /usr/bin/python3.12
 ```
 
 The installer verifies Python 3.10+ and `venv`/`ensurepip` availability, creates (or auto-heals) `/opt/sync-sl/.venv`, upgrades `pip`, installs the `sync-sl` package via `pyproject.toml`, links `/usr/local/bin/sync-sl`, installs `/etc/sync-sl/config.ini` (`0600`) from `config.ini.example` if missing, and runs a post-install smoke test (`sync-sl --version` + core imports) before reporting success.
+
+### Alternative: Install with `pipx`
+
+You can also install the CLI directly from GitHub using `pipx` (requires Python 3.10+ and `git`):
+
+```bash
+# System-wide install (recommended so `sudo sync-sl` is on root's PATH; requires pipx >= 1.5)
+sudo pipx install --global git+https://github.com/inuh22/Sync-SL.git
+
+# Or per-user install (run with `sync-sl -c /path/to/config.ini` or `sudo ~/.local/bin/sync-sl`)
+pipx install git+https://github.com/inuh22/Sync-SL.git
+```
+
+> **Note:** `pipx` installs only the `sync-sl` CLI binary—create `/etc/sync-sl/config.ini` manually from `config.ini.example` (with `chmod 600`) or pass `-c /path/to/config.ini`.
 
 ### Scheduled Sync (`systemd`)
 
